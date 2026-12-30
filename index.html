@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>GENOVA DOWNHILL — Porto 27 | Photorealistic 3D MTB Racing</title>
+  <meta name="description" content="Studio-grade 3D first-person urban downhill mountain bike racing through the cobblestone alleys, overlooks, stairs, and festival crowds of Genova." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230d121a'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23e5b822' font-family='sans-serif' font-weight='900' font-size='34'%3E27%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="game-wrap">
+    <canvas id="gl-canvas"></canvas>
+
+    <!-- Broadcast Motorsport Telemetry HUD -->
+    <div id="hud">
+      <div class="hud-top">
+        <div class="hud-left">
+          <div class="tel-block">
+            <div class="timer-val" id="hud-time">0:00.00</div>
+            <div class="sector-meta">
+              <span class="zone-name" id="hud-zone">LAUNCH GATE</span>
+              <span class="course-tag">PORTO 27</span>
+            </div>
+          </div>
+
+          <div class="speed-block">
+            <span class="speed-val" id="hud-speed">0</span>
+            <div class="speed-side">
+              <span class="speed-unit">KM/H</span>
+              <div class="speed-bar"><div class="speed-bar-fill" id="hud-speed-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="prog-block">
+            <div class="prog-row">
+              <span id="hud-zone-short">START</span>
+              <span id="hud-dist">0 / 1500 M</span>
+            </div>
+            <div class="prog-track"><div class="prog-fill" id="hud-prog"></div></div>
+          </div>
+
+          <div id="split-badge"></div>
+        </div>
+
+        <div class="hud-right">
+          <div class="btn-row">
+            <button id="btn-theme" class="hud-btn" title="Cycle Lighting">☀ Noon</button>
+            <button id="btn-quality" class="hud-btn" title="Toggle Quality">Ultra FX</button>
+            <button id="btn-sfx" class="hud-btn" title="Toggle SFX">🔊 SFX</button>
+            <button id="btn-music" class="hud-btn" title="Toggle Beat">🎵 Off</button>
+            <button id="btn-pad" class="hud-btn" title="Touch Controls">Pad</button>
+            <button id="btn-retry-top" class="hud-btn accent" title="Restart Run (R)">↺ Retry</button>
+          </div>
+          <div class="pb-row">
+            <span>BEST <strong id="hud-pb">--:--.--</strong></span>
+          </div>
+          <div class="key-strip">
+            <span><kbd>W</kbd> Pedal</span>
+            <span><kbd>A</kbd><kbd>D</kbd> Steer</span>
+            <span><kbd>S</kbd> Brake</span>
+            <span><kbd>Space</kbd> Hop</span>
+            <span><kbd>R</kbd> Retry</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subtle Sector / Big Air Callout -->
+    <div id="callout">
+      <div class="callout-title" id="callout-title">VICOLI ALLEY</div>
+      <div class="callout-sub" id="callout-sub">SECTOR 2</div>
+    </div>
+
+    <!-- Minimal Sleek Launch Prompt (does NOT block tunnel opening or bike cockpit) -->
+    <div id="launch-bar">
+      <div class="launch-info">
+        <div class="launch-kicker">GENOVA URBAN DH  •  PORTO 27</div>
+        <h1 class="launch-head">HOLD <kbd>W</kbd> TO DROP IN</h1>
+      </div>
+      <button id="btn-launch" class="btn-go">▶ LAUNCH</button>
+    </div>
+
+    <!-- Wipeout / Finish Broadcast Overlay -->
+    <div id="overlay-modal">
+      <div class="modal-grid">
+        <div class="result-panel" id="result-card">
+          <div class="res-badge" id="result-tag">RACE STOPPED</div>
+          <div class="res-title" id="result-heading">WIPEOUT</div>
+          <div class="res-sub" id="result-sub">Impact at 62 km/h — Vicoli Alley</div>
+
+          <div class="sponsor-row">
+            <span class="sp-chip">PORTO 27</span>
+            <span class="sp-chip">CURVA 9</span>
+            <span class="sp-chip">SOLITO DH</span>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-cell">
+              <span class="st-lbl">Time</span>
+              <span class="st-val" id="stat-time">0:00.00</span>
+            </div>
+            <div class="stat-cell">
+              <span class="st-lbl">Top Speed</span>
+              <span class="st-val" id="stat-speed">0 km/h</span>
+            </div>
+            <div class="stat-cell">
+              <span class="st-lbl">Distance</span>
+              <span class="st-val" id="stat-dist">0%</span>
+            </div>
+          </div>
+
+          <div class="modal-btns">
+            <button id="btn-modal-retry" class="btn-go">↺ RETRY RUN (R)</button>
+            <button id="btn-modal-theme" class="btn-ghost">Switch Lighting</button>
+          </div>
+        </div>
+
+        <div class="lb-panel">
+          <div class="lb-head">
+            <span>GENOVA STANDINGS</span>
+            <span>1,500 M</span>
+          </div>
+          <ul class="lb-list" id="lb-list"></ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Touch Pad -->
+    <div id="touch-controls">
+      <div class="t-grp">
+        <button class="t-btn" id="t-left">◀</button>
+        <button class="t-btn" id="t-right">▶</button>
+      </div>
+      <div class="t-grp">
+        <button class="t-btn brk" id="t-brake">BRK</button>
+        <button class="t-btn jmp" id="t-jump">HOP</button>
+        <button class="t-btn go" id="t-pedal">GO</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
