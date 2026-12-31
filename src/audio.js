@@ -11,6 +11,7 @@ export function createAudioEngine() {
   let started = false;
   let sfxEnabled = true;
   let musicEnabled = false; // subtle optional racing beat
+  let paused = false;
 
   let windGain, windFilter, rumbleGain, rumbleOsc, brakeGain, crowdGain, crowdFilter;
   let freehubTimer = 0;
@@ -74,6 +75,10 @@ export function createAudioEngine() {
       crowdGain = ctx.createGain();
       crowdGain.gain.value = 0;
       cSrc.connect(crowdFilter); crowdFilter.connect(crowdGain); crowdGain.connect(ctx.destination);
+      if (paused) {
+        silenceContinuous();
+        if (ctx.state === 'running') ctx.suspend().catch(() => {});
+      }
     } catch (e) {}
   }
 
@@ -118,8 +123,6 @@ export function createAudioEngine() {
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
     o.connect(f); f.connect(g); g.connect(ctx.destination); o.start(now); o.stop(now + 0.12);
   }
-
-  let paused = false;
 
   function silenceContinuous() {
     if (!started || !ctx || !windGain) return;
@@ -304,6 +307,13 @@ export function createAudioEngine() {
     playWin,
     getSfxEnabled: () => sfxEnabled,
     getMusicEnabled: () => musicEnabled,
+    getStatus: () => ({
+      started,
+      ctxState: ctx ? ctx.state : 'uninitialized',
+      sfxEnabled,
+      musicEnabled,
+      paused
+    }),
     setSfxEnabled: (v) => { sfxEnabled = Boolean(v); if (!sfxEnabled) silenceContinuous(); return sfxEnabled; },
     setMusicEnabled: (v) => { musicEnabled = Boolean(v); return musicEnabled; },
     toggleSfx: () => { init(); sfxEnabled = !sfxEnabled; if (!sfxEnabled) silenceContinuous(); return sfxEnabled; },

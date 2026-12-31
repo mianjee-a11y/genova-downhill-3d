@@ -352,6 +352,11 @@ canvas#gl-canvas {
 
 .hud-btn:hover { background: rgba(30, 41, 59, 0.94); }
 .hud-btn.accent { border-color: rgba(229, 184, 34, 0.55); color: #f6d354; }
+.hud-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
 .hud-btn:focus-visible,
 .btn-go:focus-visible,
 .btn-ghost:focus-visible,
@@ -673,6 +678,41 @@ canvas#gl-canvas {
   font-weight: 800;
 }
 .lb-rank { color: #94a3b8; width: 24px; display: inline-block; }
+.lb-note {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.35;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  padding: 5px 8px;
+  margin-bottom: 10px;
+}
+.lb-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cpu-tag,
+.local-tag {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 1px 5px;
+  border-radius: 2px;
+  text-transform: uppercase;
+}
+.cpu-tag {
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #cbd5e1;
+}
+.local-tag {
+  background: rgba(229, 184, 34, 0.25);
+  border: 1px solid rgba(229, 184, 34, 0.55);
+  color: #fef08a;
+}
 
 /* Native Modal Dialogs (Pause & Settings) */
 dialog.game-dialog {

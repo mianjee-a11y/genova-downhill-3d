@@ -13,28 +13,77 @@ import { createAudioEngine } from './audio.js';
 // =========================================================================
 const THEME_ORDER = ['day', 'sunset', 'overcast'];
 const TIER_ORDER = ['low', 'medium', 'high', 'ultra'];
+const DIFF_ORDER = ['normal', 'hard'];
 const SETTINGS_KEY = 'genova_dh_settings_v1';
-const PB_KEY = 'genova_aaa_pb';
 
 const FIXED_DT = 1 / 120;
 const MAX_FRAME_DT = 0.1;
 const MAX_SUBSTEPS = 12;
 
-// Jump physics: midpoint peak = 6.55^2 / (2 * 17.6) = 1.219m (clears 0.96m bins)
-const JUMP_VEL = 6.55;
+const DIFFICULTIES = {
+  normal: {
+    label: 'NORMAL',
+    maxSpeed: 24.5,
+    gravMult: 1.0,
+    pedalAccel: 10.6,
+    centrifugalMult: 1.0,
+    airCentrifugalMult: 0.28,
+    airGrip: 0.56,
+    jumpVel: 6.55,
+    jumpBuffer: 0.14,
+    coyote: 0.08,
+    wallSlamLatImp: 5.2,
+    wallSlamSpeed: 12.5,
+    wallGrindMult: 1.0,
+    binWipeoutSpeed: 9.0,
+    pbKey: 'genova_aaa_pb',
+    rivals: [
+      { name: 'Marco R.', time: 61.80 },
+      { name: 'Luca V.',  time: 66.40 },
+      { name: 'Elena B.', time: 71.25 },
+      { name: 'Bilal K.', time: 77.90 },
+      { name: 'Alex M.',  time: 85.40 }
+    ]
+  },
+  hard: {
+    label: 'HARD',
+    maxSpeed: 26.5,
+    gravMult: 1.12,
+    pedalAccel: 11.4,
+    centrifugalMult: 1.15,
+    airCentrifugalMult: 0.30,
+    airGrip: 0.52,
+    jumpVel: 6.45,
+    jumpBuffer: 0.11,
+    coyote: 0.06,
+    wallSlamLatImp: 4.5,
+    wallSlamSpeed: 11.4,
+    wallGrindMult: 1.35,
+    binWipeoutSpeed: 7.5,
+    pbKey: 'genova_aaa_pb_hard',
+    rivals: [
+      { name: 'Marco R.', time: 57.50 },
+      { name: 'Luca V.',  time: 61.80 },
+      { name: 'Elena B.', time: 66.40 },
+      { name: 'Bilal K.', time: 72.10 },
+      { name: 'Alex M.',  time: 78.60 }
+    ]
+  }
+};
+
+// Jump physics baseline (Normal): midpoint peak = 6.55^2 / (2 * 17.6) = 1.219m (clears 0.96m bins)
 const GRAVITY_UP = 17.6;
 const GRAVITY_DOWN = 19.2;
-const JUMP_BUFFER_TIME = 0.14;
-const COYOTE_TIME = 0.08;
 
 const DEFAULT_SETTINGS = {
-  preset: 'auto',     // 'auto' | 'low' | 'medium' | 'high' | 'ultra'
-  shadows: null,      // null = follow preset, or 'off' | 'low' | 'medium' | 'high'
-  motionBlur: null,   // null = follow preset, or boolean
+  difficulty: 'normal', // 'normal' | 'hard'
+  preset: 'auto',       // 'auto' | 'low' | 'medium' | 'high' | 'ultra'
+  shadows: null,        // null = follow preset, or 'off' | 'low' | 'medium' | 'high'
+  motionBlur: null,     // null = follow preset, or boolean
   dynamicRes: true,
-  theme: 'day',       // 'day' | 'sunset' | 'overcast'
+  theme: 'day',         // 'day' | 'sunset' | 'overcast'
   autoPedal: true,
-  touchMode: 'auto',  // 'auto' | 'on' | 'off'
+  touchMode: 'auto',    // 'auto' | 'on' | 'off'
   touchBrake: false,
   sfx: true,
   music: false
@@ -63,13 +112,6 @@ const QUALITY_TIERS = {
   }
 };
 
-const RIVALS = [
-  { name: 'Marco R.', time: 61.80 },
-  { name: 'Luca V.',  time: 66.40 },
-  { name: 'Elena B.', time: 71.25 },
-  { name: 'Bilal K.', time: 77.90 },
-  { name: 'Alex M.',  time: 85.40 }
-];
 const SECTOR_PAR = [0, 1.0, 11.2, 25.4, 36.2, 50.8];
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -82,6 +124,7 @@ function loadSettings() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
+        if (DIFF_ORDER.includes(parsed.difficulty)) merged.difficulty = parsed.difficulty;
         if (['auto', ...TIER_ORDER].includes(parsed.preset)) merged.preset = parsed.preset;
         if (parsed.shadows === null || ['off', 'low', 'medium', 'high'].includes(parsed.shadows)) merged.shadows = parsed.shadows;
         if (parsed.motionBlur === null || typeof parsed.motionBlur === 'boolean') merged.motionBlur = parsed.motionBlur;
@@ -112,14 +155,22 @@ if (initThemeParam && THEME_ORDER.includes(initThemeParam)) {
   settings.theme = initThemeParam;
 }
 
+function getDiff() {
+  return DIFFICULTIES[settings.difficulty] || DIFFICULTIES.normal;
+}
+
 let personalBest = null;
-try {
-  const saved = localStorage.getItem(PB_KEY);
-  if (saved) {
-    const parsed = parseFloat(saved);
-    if (Number.isFinite(parsed) && parsed > 0) personalBest = parsed;
-  }
-} catch (e) {}
+function loadPB() {
+  personalBest = null;
+  try {
+    const saved = localStorage.getItem(getDiff().pbKey);
+    if (saved) {
+      const parsed = parseFloat(saved);
+      if (Number.isFinite(parsed) && parsed > 0) personalBest = parsed;
+    }
+  } catch (e) {}
+}
+loadPB();
 
 // =========================================================================
 // DOM REFERENCES
@@ -157,6 +208,7 @@ const elResSub = document.getElementById('result-sub');
 const elStatTime = document.getElementById('stat-time');
 const elStatSpeed = document.getElementById('stat-speed');
 const elStatDist = document.getElementById('stat-dist');
+const elLbNote = document.getElementById('lb-note');
 const elLbList = document.getElementById('lb-list');
 
 const elCallout = document.getElementById('callout');
@@ -170,6 +222,7 @@ const elTouchBrake = document.getElementById('t-brake');
 const btnPause = document.getElementById('btn-pause');
 const btnSettings = document.getElementById('btn-settings');
 const btnFullscreen = document.getElementById('btn-fullscreen');
+const elFullscreenLbl = document.getElementById('btn-fullscreen-lbl');
 const btnRetryTop = document.getElementById('btn-retry-top');
 
 const dlgPause = document.getElementById('pause-dialog');
@@ -345,34 +398,45 @@ function renderPB() {
 renderPB();
 
 function renderLeaderboard(finishedTime = null, ranked = true) {
-  const list = RIVALS.map((r) => ({ ...r, you: false }));
+  const diff = getDiff();
+  const list = diff.rivals.map((r) => ({ ...r, you: false, tag: 'CPU' }));
   if (finishedTime != null) {
     list.push({
       name: ranked ? 'YOU (RUN)' : 'YOU (UNRANKED)',
       time: finishedTime,
-      you: true
+      you: true,
+      tag: ranked ? 'LOCAL' : 'TEST'
     });
   } else if (personalBest != null) {
-    list.push({ name: 'YOU (BEST)', time: personalBest, you: true });
+    list.push({ name: 'YOU (BEST)', time: personalBest, you: true, tag: 'LOCAL' });
   }
   list.sort((a, b) => a.time - b.time);
 
+  if (elLbNote) {
+    elLbNote.textContent = `Computer opponents (${diff.label}) · Personal best saved locally`;
+  }
+
   elLbList.innerHTML = list.map((e, i) => `
     <li class="lb-item ${e.you ? 'you' : ''}">
-      <span><span class="lb-rank">#${i + 1}</span>${e.name}</span>
+      <span class="lb-name-wrap"><span class="lb-rank">#${i + 1}</span><span>${e.name}</span><span class="${e.you && e.tag === 'LOCAL' ? 'local-tag' : 'cpu-tag'}">${e.tag}</span></span>
       <span>${fmtTime(e.time)}</span>
     </li>
   `).join('');
 }
 
 function updateLaunchCopy() {
+  const diffLabel = getDiff().label;
   if (settings.autoPedal) {
-    elLaunchKicker.textContent = 'GENOVA URBAN DH • AUTO-PEDAL ON';
+    elLaunchKicker.textContent = `GENOVA URBAN DH • ${diffLabel} • AUTO-PEDAL ON`;
     elLaunchHead.innerHTML = 'DROP IN — <kbd>W</kbd> / <kbd>SPACE</kbd> OR TAP LAUNCH';
   } else {
-    elLaunchKicker.textContent = 'GENOVA URBAN DH • MANUAL PEDAL';
+    elLaunchKicker.textContent = `GENOVA URBAN DH • ${diffLabel} • MANUAL PEDAL`;
     elLaunchHead.innerHTML = 'HOLD <kbd>W</kbd> TO PEDAL — OR TAP LAUNCH';
   }
+}
+
+function syncHudControlsState() {
+  btnPause.disabled = state.mode !== 'racing';
 }
 
 function hasTouchHardware() {
@@ -473,6 +537,8 @@ function applyGraphicsConfig(resetScale = true) {
 
 function applyPresetSetting(presetName) {
   settings.preset = presetName;
+  settings.shadows = null;
+  settings.motionBlur = null;
   if (presetName === 'auto') {
     effectivePreset = detectAutoTier(renderer);
   } else {
@@ -563,6 +629,11 @@ function cycleTheme() {
 }
 
 function syncSettingsUI() {
+  document.querySelectorAll('#difficulty-group [data-difficulty]').forEach((btn) => {
+    const active = btn.dataset.difficulty === settings.difficulty;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
   document.querySelectorAll('#preset-group [data-preset]').forEach((btn) => {
     const active = btn.dataset.preset === settings.preset;
     btn.classList.toggle('selected', active);
@@ -600,7 +671,7 @@ function syncSettingsUI() {
 // =========================================================================
 function requestJump() {
   if (state.mode !== 'racing' || state.paused || contextLost) return;
-  state.jumpBufferTimer = JUMP_BUFFER_TIME;
+  state.jumpBufferTimer = getDiff().jumpBuffer;
 }
 
 function resetRun(autoStart = false) {
@@ -640,7 +711,7 @@ function resetRun(autoStart = false) {
   state.wallSide = 0;
   state.wallHitCooldown = 0.0;
   state.boostTimer = 0.0;
-  state.boostMaxSpeed = 24.5;
+  state.boostMaxSpeed = getDiff().maxSpeed;
   state.startedFromGate = true;
   state.sectorsVisited = new Set([0]);
   state.riddenDistance = 0.0;
@@ -668,6 +739,7 @@ function resetRun(autoStart = false) {
   elZone.textContent = ZONES[0].name;
   elZoneShort.textContent = ZONES[0].short;
   updateHudReadouts();
+  syncHudControlsState();
   syncTouchControlsVisibility();
 
   if (autoStart && audio) {
@@ -690,6 +762,7 @@ function startRace() {
   state.riddenDistance = 0.0;
   state.isCompetitive = !isTestParam && !navigator.webdriver;
   elLaunchBar.style.display = 'none';
+  syncHudControlsState();
   syncTouchControlsVisibility();
   showCallout('DROP IN!', 'PORTO 27 DESCENT', 1.3);
 }
@@ -702,6 +775,7 @@ function pauseGame(reason = 'manual') {
   state.pauseReason = reason;
   clearAllInputs();
   if (audio) audio.setPaused(true);
+  syncHudControlsState();
   syncTouchControlsVisibility();
 
   const reasonText = reason === 'visibility'
@@ -725,6 +799,7 @@ function resumeGame() {
   accumulator = 0;
   if (dlgPause.open) dlgPause.close();
   if (audio) audio.setPaused(false);
+  syncHudControlsState();
   syncTouchControlsVisibility();
 }
 
@@ -749,6 +824,7 @@ function triggerWipeout(reason) {
   state.shake = 0.55;
   state.wallGrind = Math.min(1, state.wallGrind);
   if (audio) audio.playImpact('wipeout');
+  syncHudControlsState();
   syncTouchControlsVisibility();
 
   const pt = sampleTrack(state.s);
@@ -784,6 +860,7 @@ function triggerFinish(prevS, prevTime) {
   state.s = FINISH_S;
   state.mode = 'finished';
   if (audio) audio.playWin();
+  syncHudControlsState();
   syncTouchControlsVisibility();
 
   const finPt = sampleTrack(FINISH_S);
@@ -805,7 +882,7 @@ function triggerFinish(prevS, prevTime) {
   if (competitiveValid && (personalBest == null || state.time < personalBest)) {
     personalBest = state.time;
     isPB = true;
-    try { localStorage.setItem(PB_KEY, String(personalBest)); } catch (e) {}
+    try { localStorage.setItem(getDiff().pbKey, String(personalBest)); } catch (e) {}
     renderPB();
   }
 
@@ -858,10 +935,16 @@ function syncFullscreenUI() {
   btnPauseFullscreen.hidden = !supported;
   const active = Boolean(getFullscreenElement());
   btnFullscreen.setAttribute('aria-pressed', String(active));
+  btnFullscreen.setAttribute('aria-label', active ? 'Exit fullscreen' : 'Enter fullscreen');
+  if (elFullscreenLbl) elFullscreenLbl.textContent = active ? ' Exit' : ' Full';
   btnPauseFullscreen.textContent = active ? '⛶ EXIT FULLSCREEN' : '⛶ FULLSCREEN';
 }
-document.addEventListener('fullscreenchange', syncFullscreenUI);
-document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+const handleFullscreenChange = () => {
+  syncFullscreenUI();
+  applyResolution(true);
+};
+document.addEventListener('fullscreenchange', handleFullscreenChange);
+document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 syncFullscreenUI();
 
 // =========================================================================
@@ -921,6 +1004,18 @@ document.getElementById('btn-webgl-retry').addEventListener('click', () => windo
 document.getElementById('btn-context-reload').addEventListener('click', () => window.location.reload());
 
 // Settings Controls
+document.querySelectorAll('#difficulty-group [data-difficulty]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const d = btn.dataset.difficulty;
+    if (!DIFF_ORDER.includes(d)) return;
+    settings.difficulty = d;
+    saveSettings();
+    loadPB();
+    renderPB();
+    renderLeaderboard(null);
+    syncSettingsUI();
+  });
+});
 document.querySelectorAll('#preset-group [data-preset]').forEach((btn) => {
   btn.addEventListener('click', () => applyPresetSetting(btn.dataset.preset));
 });
@@ -964,7 +1059,11 @@ chkTouchBrake.addEventListener('change', () => {
 });
 chkSfx.addEventListener('change', () => {
   settings.sfx = chkSfx.checked;
-  if (audio) audio.setSfxEnabled(settings.sfx);
+  if (audio) {
+    if (settings.sfx) audio.init();
+    audio.setSfxEnabled(settings.sfx);
+    if (state.paused) audio.setPaused(true);
+  }
   saveSettings();
 });
 chkMusic.addEventListener('change', () => {
@@ -972,6 +1071,7 @@ chkMusic.addEventListener('change', () => {
   if (audio) {
     if (settings.music) audio.init();
     audio.setMusicEnabled(settings.music);
+    if (state.paused) audio.setPaused(true);
   }
   saveSettings();
 });
@@ -988,6 +1088,10 @@ window.addEventListener('keydown', (e) => {
       if (state.paused) resumeGame();
       else pauseGame('manual');
     }
+    return;
+  }
+  if (e.code === 'KeyR' && !e.repeat) {
+    resetRun(true);
     return;
   }
   if (e.code === 'Escape' && !e.repeat && state.mode === 'racing' && !state.paused && !dlgPause.open) {
@@ -1013,7 +1117,6 @@ window.addEventListener('keydown', (e) => {
       }
     }
   }
-  if (e.code === 'KeyR' && !e.repeat) resetRun(true);
 });
 
 window.addEventListener('keyup', (e) => {
@@ -1058,6 +1161,7 @@ function bindTouchPointer(id, action, isJump = false) {
 
   const down = (ev) => {
     ev.preventDefault();
+    if (audio) audio.init();
     if (el.setPointerCapture && ev.pointerId != null) {
       try { el.setPointerCapture(ev.pointerId); } catch (e) {}
     }
@@ -1102,11 +1206,12 @@ function stepPhysics(dt) {
     if (splitTimer <= 0) elSplit.className = '';
   }
 
+  const diff = getDiff();
   state.damage = Math.max(0, state.damage - dt * 2.1);
   state.shake = Math.max(0, state.shake - dt * 2.4);
   state.wallHitCooldown = Math.max(0, state.wallHitCooldown - dt);
   state.boostTimer = Math.max(0, state.boostTimer - dt);
-  if (state.boostTimer <= 0) state.boostMaxSpeed = lerp(state.boostMaxSpeed, 24.5, Math.min(1, dt * 3.5));
+  if (state.boostTimer <= 0) state.boostMaxSpeed = lerp(state.boostMaxSpeed, diff.maxSpeed, Math.min(1, dt * 3.5));
 
   // Damped spring-damper fork suspension
   const springForce = -130 * state.forkComp - 14 * state.forkVel;
@@ -1152,24 +1257,27 @@ function stepPhysics(dt) {
   }
 
   // Slope gravity + pedal/auto-pedal - brake - aerodynamic drag
-  const grav = pt.slope * 36.5;
-  const pedal = effectivePedal ? 10.6 : 0;
+  const grav = pt.slope * 36.5 * diff.gravMult;
+  const pedal = effectivePedal ? diff.pedalAccel : 0;
   const brake = keys.down ? 24.0 : 0;
   const drag = 0.0112 * state.speed * state.speed + 0.14 * state.speed;
   const minSpeed = state.wallGrind < 0.25 ? 4.4 : 1.5;
-  const maxSpeed = state.boostTimer > 0 ? state.boostMaxSpeed : 24.5;
+  const maxSpeed = state.boostTimer > 0 ? state.boostMaxSpeed : diff.maxSpeed;
 
   state.speed = clamp(state.speed + (grav + pedal - brake - drag) * dt, minSpeed, maxSpeed);
   const kmh = Math.round(state.speed * 3.6);
   if (kmh > state.topSpeedKmh) state.topSpeedKmh = kmh;
 
-  // Steering + grip + centrifugal bend pull
+  // Steering + grip + centrifugal bend pull (damped while airborne so ramp launches stay controllable)
   const steerIn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   state.steer = lerp(state.steer, steerIn, Math.min(1, dt * 11));
-  const grip = state.h > 0.08 ? 0.36 : (keys.down ? 1.24 : 1.0);
+  const airborne = state.h > 0.08;
+  const grip = airborne ? diff.airGrip : (keys.down ? 1.24 : 1.0);
   const targetLat = state.steer * (5.8 + state.speed * 0.2) * grip;
-  const centrifugal = -pt.curv * state.speed * state.speed * 0.32;
-  state.latVel = lerp(state.latVel, targetLat + centrifugal, Math.min(1, dt * 9.5));
+  const centMult = airborne ? diff.airCentrifugalMult : diff.centrifugalMult;
+  const centrifugal = -pt.curv * state.speed * state.speed * 0.32 * centMult;
+  const latResp = airborne ? 5.5 : 9.5;
+  state.latVel = lerp(state.latVel, targetLat + centrifugal, Math.min(1, dt * latResp));
 
   state.s += state.speed * dt;
   state.riddenDistance += state.speed * dt;
@@ -1221,6 +1329,8 @@ function stepPhysics(dt) {
 
       if (align < 0.35) {
         state.latVel += Math.sign(state.d - r.d || 1) * 1.4;
+      } else if (align >= 0.55) {
+        state.latVel *= 0.65;
       }
 
       if (align >= 0.70 && timedPop) {
@@ -1247,14 +1357,14 @@ function stepPhysics(dt) {
   const onSurfaceNow = state.h <= groundH + 0.002 && Math.abs(state.vertVel) <= 0.05;
 
   if (onSurfaceNow) {
-    state.coyoteTimer = COYOTE_TIME;
+    state.coyoteTimer = diff.coyote;
     state.jumpedSinceGround = false;
   } else {
     state.coyoteTimer = Math.max(0, state.coyoteTimer - dt);
   }
 
   if (state.jumpBufferTimer > 0 && (onSurfaceNow || state.coyoteTimer > 0) && !state.jumpedSinceGround) {
-    state.vertVel = JUMP_VEL;
+    state.vertVel = diff.jumpVel;
     state.jumpBufferTimer = 0;
     state.coyoteTimer = 0;
     state.jumpedSinceGround = true;
@@ -1285,11 +1395,11 @@ function stepPhysics(dt) {
       }
       state.vertVel = 0;
       state.jumpedSinceGround = false;
-      state.coyoteTimer = COYOTE_TIME;
+      state.coyoteTimer = diff.coyote;
 
       // Consume any pre-landing buffered jump right on touchdown so rapid hops never get dropped
       if (state.jumpBufferTimer > 0) {
-        state.vertVel = JUMP_VEL;
+        state.vertVel = diff.jumpVel;
         state.jumpBufferTimer = 0;
         state.coyoteTimer = 0;
         state.jumpedSinceGround = true;
@@ -1317,13 +1427,13 @@ function stepPhysics(dt) {
     const padded = hasCrashPad(state.s, side);
     state.d = side * margin;
 
-    if (!padded && latImp > 5.2 && state.speed > 12.5) {
+    if (!padded && latImp > diff.wallSlamLatImp && state.speed > diff.wallSlamSpeed) {
       triggerWipeout('Wall Slam');
       return;
     }
 
     if (state.wallHitCooldown <= 0) {
-      state.wallGrind += padded ? 0.24 : 0.36;
+      state.wallGrind += (padded ? 0.24 : 0.36) * diff.wallGrindMult;
       state.wallHitCooldown = 0.18;
       state.wallSide = side;
       state.latVel = -side * Math.max(padded ? 3.5 : 2.3, latImp * 0.46);
@@ -1348,7 +1458,7 @@ function stepPhysics(dt) {
     steerIn * state.wallSide > 0
   ) {
     const nearPad = hasCrashPad(state.s, state.wallSide);
-    state.wallGrind += (nearPad ? 0.55 : 0.95) * dt;
+    state.wallGrind += (nearPad ? 0.55 : 0.95) * diff.wallGrindMult * dt;
     state.speed = Math.max(1.5, state.speed - 12.0 * dt);
     state.damage = Math.max(state.damage, state.wallGrind * 0.48);
     state.shake = Math.max(state.shake, 0.08 + state.wallGrind * 0.12);
@@ -1376,7 +1486,7 @@ function stepPhysics(dt) {
 
     if (Math.abs(dAt - ob.d) < ob.radius + 0.36 && hAt < 0.96) {
       ob.hit = true;
-      if (state.speed > 9.0) {
+      if (state.speed > diff.binWipeoutSpeed) {
         triggerWipeout('Street Bin Crash');
         return;
       } else {
@@ -1504,12 +1614,13 @@ function advanceSimulation(frameDt, doRender = true) {
   if (!state.paused && !contextLost && !document.hidden) {
     accumulator += clampedDt;
     let steps = 0;
-    while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
+    const STEP_EPS = 1e-9;
+    while (accumulator + STEP_EPS >= FIXED_DT && steps < MAX_SUBSTEPS) {
       snapshotPose();
       stepPhysics(FIXED_DT);
       if (particles) particles.update(FIXED_DT);
       simTime += FIXED_DT;
-      accumulator -= FIXED_DT;
+      accumulator = Math.max(0, accumulator - FIXED_DT);
       steps++;
     }
     if (steps === MAX_SUBSTEPS) accumulator = 0;
@@ -1679,6 +1790,7 @@ if (import.meta.env.DEV) {
       mode: state.mode,
       paused: state.paused,
       pauseReason: state.pauseReason,
+      difficulty: settings.difficulty,
       s: state.s,
       d: state.d,
       h: state.h,
@@ -1686,6 +1798,7 @@ if (import.meta.env.DEV) {
       latVel: state.latVel,
       vertVel: state.vertVel,
       steer: state.steer,
+      bank: state.bank,
       forkComp: state.forkComp,
       forkVel: state.forkVel,
       landingPitch: state.landingPitch,
@@ -1707,6 +1820,8 @@ if (import.meta.env.DEV) {
       avgFrameMs,
       shadowMapEnabled: renderer ? renderer.shadowMap.enabled : false,
       shadowSize: world ? world.sunLight.shadow.mapSize.x : 0,
+      motionBlurEffective: getEffectiveMotionBlur(),
+      audio: audio ? audio.getStatus() : null,
       contextLost,
       ramps: ramps.map((r) => ({ s: r.s, len: r.len, height: r.height, d: r.d, width: r.width, launched: r.launched, timedPop: r.timedPop }))
     }),
@@ -1715,11 +1830,12 @@ if (import.meta.env.DEV) {
       RACE_DISTANCE,
       FINISH_S,
       FIXED_DT,
-      JUMP_VEL,
+      JUMP_VEL: getDiff().jumpVel,
       GRAVITY_UP,
       GRAVITY_DOWN,
-      JUMP_BUFFER_TIME,
-      COYOTE_TIME,
+      JUMP_BUFFER_TIME: getDiff().jumpBuffer,
+      COYOTE_TIME: getDiff().coyote,
+      difficulty: getDiff(),
       ramps: ramps.map((r) => ({ s: r.s, len: r.len, height: r.height, d: r.d, width: r.width })),
       obstacles: obstacles.map((o) => ({ s: o.s, d: o.d, radius: o.radius }))
     }),
@@ -1733,17 +1849,25 @@ if (import.meta.env.DEV) {
       state.speed = Number(speed) || 15.5;
       state.latVel = 0;
       state.vertVel = 0;
+      state.steer = 0;
+      state.bank = 0;
+      state.boostTimer = 0;
+      state.boostMaxSpeed = getDiff().maxSpeed;
+      state.time = 0;
       state.wallGrind = 0;
       state.wallSide = 0;
       state.wallHitCooldown = 0;
       state.forkComp = 0;
       state.forkVel = 0;
+      state.landingPitch = 0;
       state.jumpBufferTimer = 0;
+      state.coyoteTimer = 0;
       state.jumpedSinceGround = false;
       state.wipeoutRoll = 0;
       state.wipeoutDrop = 0;
       state.damage = 0;
       state.desat = 0;
+      accumulator = 0;
       for (const r of ramps) {
         r.launched = false;
         r.onRamp = false;
@@ -1757,6 +1881,7 @@ if (import.meta.env.DEV) {
       elModal.classList.remove('visible');
       elLaunchBar.style.display = 'none';
       snapshotPose();
+      syncHudControlsState();
       syncTouchControlsVisibility();
       return { s: state.s, d: state.d, zone: ZONES[pt.zoneId].name };
     },
@@ -1773,6 +1898,11 @@ if (import.meta.env.DEV) {
     triggerJump: () => requestJump(),
     setSettings: (partial) => {
       Object.assign(settings, partial);
+      if (partial.difficulty && DIFF_ORDER.includes(partial.difficulty)) {
+        loadPB();
+        renderPB();
+        renderLeaderboard(null);
+      }
       if (partial.preset) applyPresetSetting(partial.preset);
       else if (partial.shadows !== undefined && world && renderer) world.setShadowQuality(getEffectiveShadows(), renderer);
       if (partial.theme) applyTheme(partial.theme);

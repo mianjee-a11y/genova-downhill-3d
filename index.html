@@ -87,7 +87,7 @@
           <div class="btn-row">
             <button type="button" id="btn-pause" class="hud-btn" aria-label="Pause race (P)" title="Pause (P / Esc)"><span aria-hidden="true">⏸</span><span class="btn-lbl"> Pause</span></button>
             <button type="button" id="btn-settings" class="hud-btn" aria-label="Open settings" title="Settings"><span aria-hidden="true">⚙</span><span class="btn-lbl"> Settings</span></button>
-            <button type="button" id="btn-fullscreen" class="hud-btn" aria-label="Toggle fullscreen" title="Fullscreen"><span aria-hidden="true">⛶</span><span class="btn-lbl"> Full</span></button>
+            <button type="button" id="btn-fullscreen" class="hud-btn" aria-label="Enter fullscreen" title="Fullscreen"><span aria-hidden="true">⛶</span><span class="btn-lbl" id="btn-fullscreen-lbl"> Full</span></button>
             <button type="button" id="btn-retry-top" class="hud-btn accent" aria-label="Restart run (R)" title="Restart Run (R)"><span aria-hidden="true">↺</span><span class="btn-lbl"> Retry</span></button>
           </div>
           <div class="pb-row">
@@ -161,6 +161,7 @@
             <span>GENOVA STANDINGS</span>
             <span>1,500 M</span>
           </div>
+          <div class="lb-note" id="lb-note">Computer opponents (CPU) · Personal best saved locally</div>
           <ul class="lb-list" id="lb-list"></ul>
         </div>
       </div>
@@ -254,6 +255,11 @@
 
         <div class="settings-section">
           <div class="section-label">Controls</div>
+          <div class="section-sub-label">Difficulty</div>
+          <div class="seg-group" id="difficulty-group" role="group" aria-label="Difficulty">
+            <button type="button" class="seg-btn" data-difficulty="normal">Normal</button>
+            <button type="button" class="seg-btn" data-difficulty="hard">Hard</button>
+          </div>
           <div class="settings-grid">
             <label class="toggle-row" for="set-auto-pedal">
               <span>Auto-Pedal</span>
