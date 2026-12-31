@@ -119,8 +119,30 @@ export function createAudioEngine() {
     o.connect(f); f.connect(g); g.connect(ctx.destination); o.start(now); o.stop(now + 0.12);
   }
 
-  function update(dt, state, keys, isStairs, isCobble, isFestival) {
+  let paused = false;
+
+  function silenceContinuous() {
+    if (!started || !ctx || !windGain) return;
+    const now = ctx.currentTime;
+    windGain.gain.setTargetAtTime(0, now, 0.03);
+    rumbleGain.gain.setTargetAtTime(0, now, 0.03);
+    brakeGain.gain.setTargetAtTime(0, now, 0.03);
+    crowdGain.gain.setTargetAtTime(0, now, 0.04);
+  }
+
+  function update(dt, state, effectivePedal, braking, isStairs, isCobble, isFestival) {
     if (!started || !ctx) return;
+    if (typeof effectivePedal === 'object' && effectivePedal !== null) {
+      isFestival = isCobble;
+      isCobble = isStairs;
+      isStairs = braking;
+      braking = Boolean(effectivePedal.down);
+      effectivePedal = Boolean(effectivePedal.up);
+    }
+    if (paused || state.paused) {
+      silenceContinuous();
+      return;
+    }
     if (ctx.state === 'suspended' && (sfxEnabled || musicEnabled)) ctx.resume().catch(() => {});
     const now = ctx.currentTime;
     const racing = state.mode === 'racing';
@@ -128,10 +150,7 @@ export function createAudioEngine() {
     const grounded = state.h < 0.08;
 
     if (!sfxEnabled || !racing) {
-      windGain.gain.setTargetAtTime(0, now, 0.08);
-      rumbleGain.gain.setTargetAtTime(0, now, 0.08);
-      brakeGain.gain.setTargetAtTime(0, now, 0.06);
-      crowdGain.gain.setTargetAtTime(0, now, 0.15);
+      silenceContinuous();
     } else {
       windGain.gain.setTargetAtTime(spdNorm * spdNorm * 0.16, now, 0.06);
       windFilter.frequency.setTargetAtTime(300 + spdNorm * 1250, now, 0.06);
@@ -140,11 +159,11 @@ export function createAudioEngine() {
       rumbleGain.gain.setTargetAtTime(surfGain, now, 0.04);
       rumbleOsc.frequency.setTargetAtTime(isStairs ? 25 + spdNorm * 38 : (isCobble ? 40 + spdNorm * 40 : 62), now, 0.04);
 
-      brakeGain.gain.setTargetAtTime((keys.down && grounded && spdNorm > 0.15) ? 0.055 * spdNorm : 0, now, 0.04);
+      brakeGain.gain.setTargetAtTime((braking && grounded && spdNorm > 0.15) ? 0.055 * spdNorm : 0, now, 0.04);
       crowdGain.gain.setTargetAtTime(isFestival ? 0.085 : 0.0, now, 0.25);
 
       // Authentic MTB Freehub buzz when coasting (not pedaling!)
-      if (!keys.up && state.speed > 6.5) {
+      if (!effectivePedal && state.speed > 6.5) {
         freehubTimer += dt;
         const clickPeriod = Math.max(0.011, 0.036 - spdNorm * 0.024);
         if (freehubTimer >= clickPeriod) {
@@ -163,8 +182,19 @@ export function createAudioEngine() {
     }
   }
 
+  function setPaused(isPaused) {
+    paused = Boolean(isPaused);
+    if (!started || !ctx) return;
+    if (paused) {
+      silenceContinuous();
+      if (ctx.state === 'running') ctx.suspend().catch(() => {});
+    } else if (ctx.state === 'suspended' && (sfxEnabled || musicEnabled)) {
+      ctx.resume().catch(() => {});
+    }
+  }
+
   function playImpact(type = 'graze') {
-    if (!ctx || !sfxEnabled) return;
+    if (!ctx || !sfxEnabled || paused) return;
     const now = ctx.currentTime;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = type === 'pad' ? 'sine' : 'sawtooth';
@@ -178,8 +208,45 @@ export function createAudioEngine() {
     o.start(now); o.stop(now + dur + 0.03);
   }
 
+  function playLanding(intensity = 0.5) {
+    if (!ctx || !sfxEnabled || paused) return;
+    const amp = Math.max(0.2, Math.min(1.0, intensity));
+    const now = ctx.currentTime;
+
+    // Damped tire & chassis thump
+    const o = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(85 + amp * 14, now);
+    o.frequency.exponentialRampToValueAtTime(28, now + 0.16);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(240 + amp * 180, now);
+    g.gain.setValueAtTime(0.18 * amp, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    o.connect(lp); lp.connect(g); g.connect(ctx.destination);
+    o.start(now); o.stop(now + 0.19);
+
+    // Subtle air-fork compression puff
+    const bufLen = Math.floor(ctx.sampleRate * 0.09);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) data[i] = Math.random() * 2 - 1;
+    const nSrc = ctx.createBufferSource();
+    nSrc.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520 + amp * 340, now);
+    bp.Q.value = 1.6;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.045 * amp, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    nSrc.connect(bp); bp.connect(ng); ng.connect(ctx.destination);
+    nSrc.start(now); nSrc.stop(now + 0.09);
+  }
+
   function playJump() {
-    if (!ctx || !sfxEnabled) return;
+    if (!ctx || !sfxEnabled || paused) return;
     const now = ctx.currentTime;
     const o = ctx.createOscillator(), g = ctx.createGain();
     o.type = 'sine'; o.frequency.setValueAtTime(210, now);
@@ -189,8 +256,32 @@ export function createAudioEngine() {
     o.connect(g); g.connect(ctx.destination); o.start(now); o.stop(now + 0.16);
   }
 
+  function playRampBoost(perfect = false) {
+    if (!ctx || !sfxEnabled || paused) return;
+    const now = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(perfect ? 320 : 250, now);
+    o.frequency.exponentialRampToValueAtTime(perfect ? 760 : 590, now + 0.18);
+    g.gain.setValueAtTime(perfect ? 0.11 : 0.085, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    o.connect(g); g.connect(ctx.destination); o.start(now); o.stop(now + 0.23);
+
+    if (perfect) {
+      [659.25, 987.77].forEach((freq, i) => {
+        const c = ctx.createOscillator(), cg = ctx.createGain();
+        c.type = 'sine';
+        c.frequency.setValueAtTime(freq, now + i * 0.065);
+        cg.gain.setValueAtTime(0.075, now + i * 0.065);
+        cg.gain.exponentialRampToValueAtTime(0.001, now + i * 0.065 + 0.24);
+        c.connect(cg); cg.connect(ctx.destination);
+        c.start(now + i * 0.065); c.stop(now + i * 0.065 + 0.25);
+      });
+    }
+  }
+
   function playWin() {
-    if (!ctx || !sfxEnabled) return;
+    if (!ctx || !sfxEnabled || paused) return;
     const now = ctx.currentTime;
     [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
@@ -205,10 +296,17 @@ export function createAudioEngine() {
   return {
     init,
     update,
+    setPaused,
     playImpact,
+    playLanding,
     playJump,
+    playRampBoost,
     playWin,
-    toggleSfx: () => { init(); sfxEnabled = !sfxEnabled; return sfxEnabled; },
+    getSfxEnabled: () => sfxEnabled,
+    getMusicEnabled: () => musicEnabled,
+    setSfxEnabled: (v) => { sfxEnabled = Boolean(v); if (!sfxEnabled) silenceContinuous(); return sfxEnabled; },
+    setMusicEnabled: (v) => { musicEnabled = Boolean(v); return musicEnabled; },
+    toggleSfx: () => { init(); sfxEnabled = !sfxEnabled; if (!sfxEnabled) silenceContinuous(); return sfxEnabled; },
     toggleMusic: () => { init(); musicEnabled = !musicEnabled; return musicEnabled; }
   };
 }

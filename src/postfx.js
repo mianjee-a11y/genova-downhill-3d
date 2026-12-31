@@ -8,19 +8,34 @@ import * as THREE from 'three';
 // - ACES Filmic Tone Mapping + linear-to-sRGB gamma
 // - Subtle film grain, vignette, damage flash & wipeout desaturation
 // =========================================================================
-export function createPostFX(renderer, initialWidth, initialHeight) {
+export function createPostFX(renderer, initialWidth, initialHeight, initialSamples = 4) {
   const isWebGL2 = renderer.capabilities.isWebGL2;
-  const rtParams = {
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-    type: isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType,
-    depthBuffer: true,
-    stencilBuffer: false,
-    samples: isWebGL2 ? 4 : 0
-  };
+  const gl = renderer.getContext();
+  const supportsHalfFloatRT = isWebGL2 && Boolean(
+    gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+  );
+  const maxSamples = isWebGL2 ? (gl.getParameter(gl.MAX_SAMPLES) || 0) : 0;
 
-  let worldRT = new THREE.WebGLRenderTarget(initialWidth, initialHeight, rtParams);
+  let curW = Math.max(1, Math.floor(initialWidth || 1));
+  let curH = Math.max(1, Math.floor(initialHeight || 1));
+  let curSamples = Math.min(Math.max(0, initialSamples | 0), maxSamples);
+
+  function makeRT(w, h, samples) {
+    const safeW = Math.max(1, Math.floor(w));
+    const safeH = Math.max(1, Math.floor(h));
+    const safeSamples = Math.min(Math.max(0, samples | 0), maxSamples);
+    return new THREE.WebGLRenderTarget(safeW, safeH, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      samples: safeSamples
+    });
+  }
+
+  let worldRT = makeRT(curW, curH, curSamples);
 
   const fsScene = new THREE.Scene();
   const fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -30,14 +45,16 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
     depthWrite: false,
     uniforms: {
       tDiffuse: { value: worldRT.texture },
-      uResolution: { value: new THREE.Vector2(initialWidth, initialHeight) },
+      uResolution: { value: new THREE.Vector2(curW, curH) },
       uSpeedNorm: { value: 0 },
       uExposure: { value: 1.05 },
       uShake: { value: 0 },
       uDamage: { value: 0 },
       uDesat: { value: 0 },
       uTime: { value: 0 },
-      uQuality: { value: 1 } // 1 = Ultra (full radial blur + bloom), 0 = High (lighter)
+      uMotionBlur: { value: 1.0 },
+      uBloom: { value: 1.0 },
+      uEffects: { value: 1.0 }
     },
     vertexShader: `
       varying vec2 vUv;
@@ -57,7 +74,9 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
       uniform float uDamage;
       uniform float uDesat;
       uniform float uTime;
-      uniform float uQuality;
+      uniform float uMotionBlur;
+      uniform float uBloom;
+      uniform float uEffects;
 
       vec3 acesFilm(vec3 x) {
         const float a = 2.51;
@@ -77,12 +96,12 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
         vec2 dir = vUv - center;
         float dist = length(dir);
 
-        // Chromatic aberration scales subtly with speed & impacts
-        float caAmt = (uSpeedNorm * 0.0022 + uShake * 0.008) * smoothstep(0.18, 0.72, dist);
+        // Chromatic aberration scales subtly with speed, impacts & quality tier
+        float caAmt = uEffects * (uSpeedNorm * 0.0022 + uShake * 0.008) * smoothstep(0.18, 0.72, dist);
         vec2 caOff = normalize(dir + 0.0001) * caAmt;
 
         vec3 col;
-        if (uQuality > 0.5 && uSpeedNorm > 0.05) {
+        if (uMotionBlur > 0.5 && uSpeedNorm > 0.05) {
           // GoPro radial motion blur weighted toward edges!
           float blurStrength = uSpeedNorm * 0.028 * smoothstep(0.12, 0.75, dist);
           vec3 acc = vec3(0.0);
@@ -101,21 +120,22 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
             wSum += w;
           }
           col = acc / wSum;
-        } else {
+        } else if (uEffects > 0.01) {
           col.r = texture2D(tDiffuse, clamp(vUv + caOff, vec2(0.001), vec2(0.999))).r;
           col.g = texture2D(tDiffuse, vUv).g;
           col.b = texture2D(tDiffuse, clamp(vUv - caOff, vec2(0.001), vec2(0.999))).b;
+        } else {
+          col = texture2D(tDiffuse, vUv).rgb;
         }
 
         // Soft highlight bloom (5-tap bright threshold glow)
-        if (uQuality > 0.5) {
+        if (uBloom > 0.5) {
           vec2 px = 2.6 / uResolution;
-          vec3 bloom = vec3(0.0);
           vec3 s1 = texture2D(tDiffuse, vUv + vec2(px.x, px.y)).rgb;
           vec3 s2 = texture2D(tDiffuse, vUv + vec2(-px.x, px.y)).rgb;
           vec3 s3 = texture2D(tDiffuse, vUv + vec2(px.x, -px.y)).rgb;
           vec3 s4 = texture2D(tDiffuse, vUv + vec2(-px.x, -px.y)).rgb;
-          bloom = (s1 + s2 + s3 + s4) * 0.25;
+          vec3 bloom = (s1 + s2 + s3 + s4) * 0.25;
           float lum = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
           col += bloom * smoothstep(0.88, 2.2, lum) * 0.24;
         }
@@ -137,8 +157,10 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
         col = mix(col, vec3(0.92, 0.14, 0.12), uDamage * (0.28 + edgeMask * 0.55));
 
         // Ultra-subtle film grain
-        float grain = (hash(vUv * uResolution + fract(uTime * 13.7)) - 0.5) * 0.018;
-        col += grain;
+        if (uEffects > 0.01) {
+          float grain = (hash(vUv * uResolution + fract(uTime * 13.7)) - 0.5) * 0.018 * uEffects;
+          col += grain;
+        }
 
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
       }
@@ -148,11 +170,31 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fsMat);
   fsScene.add(quad);
 
-  function setSize(w, h) {
+  function rebuildRT() {
     worldRT.dispose();
-    worldRT = new THREE.WebGLRenderTarget(w, h, rtParams);
+    worldRT = makeRT(curW, curH, curSamples);
     fsMat.uniforms.tDiffuse.value = worldRT.texture;
-    fsMat.uniforms.uResolution.value.set(w, h);
+    fsMat.uniforms.uResolution.value.set(curW, curH);
+  }
+
+  function setSize(w, h) {
+    const safeW = Math.max(1, Math.floor(w));
+    const safeH = Math.max(1, Math.floor(h));
+    if (safeW === curW && safeH === curH) return;
+    curW = safeW;
+    curH = safeH;
+    rebuildRT();
+  }
+
+  function setSamples(desiredSamples) {
+    const nextSamples = Math.min(Math.max(0, desiredSamples | 0), maxSamples);
+    if (nextSamples === curSamples) return;
+    curSamples = nextSamples;
+    rebuildRT();
+  }
+
+  function recreate() {
+    rebuildRT();
   }
 
   function render(worldScene, worldCam, bikeRig, params) {
@@ -169,7 +211,9 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
     fsMat.uniforms.uDamage.value = params.damage;
     fsMat.uniforms.uDesat.value = params.desat;
     fsMat.uniforms.uTime.value = params.time;
-    fsMat.uniforms.uQuality.value = params.ultra ? 1.0 : 0.0;
+    fsMat.uniforms.uMotionBlur.value = params.motionBlur ? 1.0 : 0.0;
+    fsMat.uniforms.uBloom.value = params.bloom ? 1.0 : 0.0;
+    fsMat.uniforms.uEffects.value = params.effects ?? 1.0;
 
     renderer.setRenderTarget(null);
     renderer.clear();
@@ -186,5 +230,5 @@ export function createPostFX(renderer, initialWidth, initialHeight) {
     }
   }
 
-  return { setSize, render };
+  return { setSize, setSamples, recreate, render };
 }

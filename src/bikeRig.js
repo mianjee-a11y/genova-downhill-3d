@@ -335,29 +335,42 @@ export function createBikeRig(T, initialEnv) {
     hemi.groundColor.setHex(th.hemiGround);
   }
 
-  function update(state, keys, dt, isStairs) {
-    const braking = keys.down ? 1 : 0;
-    const pedaling = (keys.up && state.mode === 'racing' && state.h < 0.06) ? 1 : 0;
+  function update(state, effectivePedal, braking, dt, isStairs) {
+    // Support legacy call signature update(state, keys, dt, isStairs) just in case
+    if (typeof effectivePedal === 'object' && effectivePedal !== null) {
+      isStairs = dt;
+      dt = braking;
+      braking = effectivePedal.down ? 1 : 0;
+      effectivePedal = effectivePedal.up ? 1 : 0;
+    } else {
+      braking = braking ? 1 : 0;
+      effectivePedal = effectivePedal ? 1 : 0;
+    }
 
-    // Suspension bounce + realistic cobblestone/stair micro-chatter
+    const pedaling = (effectivePedal && state.mode === 'racing' && state.h < 0.06) ? 1 : 0;
+
+    // Suspension bounce + realistic cobblestone/stair micro-chatter + wall scrape rattle
     const vib = (state.mode === 'racing' && state.h < 0.06)
       ? (isStairs ? Math.sin(state.s * 7.5) * 0.018 : Math.sin(state.s * 2.8) * 0.005)
       : 0;
     const swayX = Math.sin(state.pedalPhase) * 0.022 * pedaling;
     const swayY = Math.abs(Math.cos(state.pedalPhase)) * 0.012 * pedaling;
+    const wallGrind = state.wallGrind || 0;
+    const wallBuzz = wallGrind > 0.08 ? Math.sin((state.time || 0) * 65) * wallGrind * 0.045 : 0;
+    const landingPitch = state.landingPitch || 0;
 
-    root.position.set(swayX, -0.34 + state.forkComp * 0.22 + swayY + vib, -0.56);
+    root.position.set(swayX, -0.34 - state.forkComp * 0.18 + swayY + vib, -0.56);
     root.rotation.set(
-      -0.18 + (state.vertVel > 0 ? Math.min(0.22, state.vertVel * 0.032) : Math.max(-0.08, state.vertVel * 0.015)),
+      -0.18 + landingPitch + (state.vertVel > 0 ? Math.min(0.22, state.vertVel * 0.032) : Math.max(-0.08, state.vertVel * 0.015)),
       0,
-      -state.steer * 0.13 + swayX * 1.4
+      -state.steer * 0.13 + swayX * 1.4 + wallBuzz * 0.6
     );
 
-    // Steering counter-turn
-    forkPivot.rotation.y = -state.steer * 0.28;
+    // Steering counter-turn + scrape rattle
+    forkPivot.rotation.y = -state.steer * 0.28 + wallBuzz;
 
     // Suspension travel & wheel spin
-    forkSuspension.position.y = state.forkComp * 0.16 + vib * 0.6;
+    forkSuspension.position.y = state.forkComp * 0.22 + vib * 0.6;
     wheelPivot.rotation.x = -state.wheelRot;
 
     // Hydraulic brake lever squeeze + index fingers flexing

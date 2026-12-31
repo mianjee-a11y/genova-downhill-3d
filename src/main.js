@@ -1,7 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
-import { createPBRTextures } from './textures.js';
-import { ZONES, TOTAL_LENGTH, FINISH_S, sampleTrack, obstacles, ramps, hasCrashPad } from './track.js';
+import { createPBRTexturesAsync, markTexturesDirty } from './textures.js';
+import { ZONES, START_S, RACE_DISTANCE, FINISH_S, sampleTrack, obstacles, ramps, hasCrashPad } from './track.js';
 import { THEMES, buildWorldScene } from './world.js';
 import { createBikeRig } from './bikeRig.js';
 import { createPostFX } from './postfx.js';
@@ -9,41 +9,60 @@ import { createParticles } from './particles.js';
 import { createAudioEngine } from './audio.js';
 
 // =========================================================================
-// RENDERER SETUP (WebGL2 + PCFSoftShadowMap + ACES)
+// CONSTANTS & SETTINGS
 // =========================================================================
-const canvas = document.getElementById('gl-canvas');
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  antialias: true,
-  powerPreference: 'high-performance'
-});
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-
-const maxAniso = renderer.capabilities.getMaxAnisotropy();
-const dpr = Math.min(window.devicePixelRatio || 1, 2);
-renderer.setPixelRatio(dpr);
-renderer.setSize(window.innerWidth, window.innerHeight, false);
-
-// Build Procedural PBR Texture Library, World, Hero Bike Rig, PostFX, Particles, Audio
-const textures = createPBRTextures(maxAniso);
 const THEME_ORDER = ['day', 'sunset', 'overcast'];
-let themeIdx = 0;
-let ultraFX = true;
+const TIER_ORDER = ['low', 'medium', 'high', 'ultra'];
+const SETTINGS_KEY = 'genova_dh_settings_v1';
+const PB_KEY = 'genova_aaa_pb';
 
-const world = buildWorldScene(renderer, textures, THEME_ORDER[themeIdx]);
-const worldCam = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.14, 560);
-const bikeRig = createBikeRig(textures, world.initialEnv);
-const postFX = createPostFX(renderer, canvas.width, canvas.height);
-const particles = createParticles(world.scene, 260);
-const audio = createAudioEngine();
+const FIXED_DT = 1 / 120;
+const MAX_FRAME_DT = 0.1;
+const MAX_SUBSTEPS = 12;
 
-// =========================================================================
-// RACE STATE, RIVALS & LEADERBOARD
-// =========================================================================
+// Jump physics: midpoint peak = 6.55^2 / (2 * 17.6) = 1.219m (clears 0.96m bins)
+const JUMP_VEL = 6.55;
+const GRAVITY_UP = 17.6;
+const GRAVITY_DOWN = 19.2;
+const JUMP_BUFFER_TIME = 0.14;
+const COYOTE_TIME = 0.08;
+
+const DEFAULT_SETTINGS = {
+  preset: 'auto',     // 'auto' | 'low' | 'medium' | 'high' | 'ultra'
+  shadows: null,      // null = follow preset, or 'off' | 'low' | 'medium' | 'high'
+  motionBlur: null,   // null = follow preset, or boolean
+  dynamicRes: true,
+  theme: 'day',       // 'day' | 'sunset' | 'overcast'
+  autoPedal: true,
+  touchMode: 'auto',  // 'auto' | 'on' | 'off'
+  touchBrake: false,
+  sfx: true,
+  music: false
+};
+
+const QUALITY_TIERS = {
+  low: {
+    maxDpr: 1.0, baseScale: 0.78, minScale: 0.55, maxScale: 0.85,
+    shadows: 'off', samples: 0, bloom: false, motionBlur: false,
+    effects: 0.0, far: 480, crowdStride: 3, particleMult: 0.35
+  },
+  medium: {
+    maxDpr: 1.25, baseScale: 0.90, minScale: 0.65, maxScale: 1.0,
+    shadows: 'low', samples: 0, bloom: false, motionBlur: false,
+    effects: 0.45, far: 500, crowdStride: 2, particleMult: 0.65
+  },
+  high: {
+    maxDpr: 1.5, baseScale: 1.0, minScale: 0.75, maxScale: 1.0,
+    shadows: 'medium', samples: 2, bloom: true, motionBlur: true,
+    effects: 1.0, far: 540, crowdStride: 1, particleMult: 1.0
+  },
+  ultra: {
+    maxDpr: 2.0, baseScale: 1.0, minScale: 0.85, maxScale: 1.0,
+    shadows: 'high', samples: 4, bloom: true, motionBlur: true,
+    effects: 1.0, far: 560, crowdStride: 1, particleMult: 1.0
+  }
+};
+
 const RIVALS = [
   { name: 'Marco R.', time: 61.80 },
   { name: 'Luca V.',  time: 66.40 },
@@ -53,15 +72,162 @@ const RIVALS = [
 ];
 const SECTOR_PAR = [0, 1.0, 11.2, 25.4, 36.2, 50.8];
 
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+function loadSettings() {
+  const merged = { ...DEFAULT_SETTINGS };
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        if (['auto', ...TIER_ORDER].includes(parsed.preset)) merged.preset = parsed.preset;
+        if (parsed.shadows === null || ['off', 'low', 'medium', 'high'].includes(parsed.shadows)) merged.shadows = parsed.shadows;
+        if (parsed.motionBlur === null || typeof parsed.motionBlur === 'boolean') merged.motionBlur = parsed.motionBlur;
+        if (typeof parsed.dynamicRes === 'boolean') merged.dynamicRes = parsed.dynamicRes;
+        if (THEME_ORDER.includes(parsed.theme)) merged.theme = parsed.theme;
+        if (typeof parsed.autoPedal === 'boolean') merged.autoPedal = parsed.autoPedal;
+        if (['auto', 'on', 'off'].includes(parsed.touchMode)) merged.touchMode = parsed.touchMode;
+        if (typeof parsed.touchBrake === 'boolean') merged.touchBrake = parsed.touchBrake;
+        if (typeof parsed.sfx === 'boolean') merged.sfx = parsed.sfx;
+        if (typeof parsed.music === 'boolean') merged.music = parsed.music;
+      }
+    }
+  } catch (e) {}
+  return merged;
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch (e) {}
+}
+
+const settings = loadSettings();
+const qs = new URLSearchParams(window.location.search);
+const isTestParam = qs.has('test');
+const initThemeParam = qs.get('theme');
+if (initThemeParam && THEME_ORDER.includes(initThemeParam)) {
+  settings.theme = initThemeParam;
+}
+
 let personalBest = null;
 try {
-  const saved = localStorage.getItem('genova_aaa_pb');
-  if (saved) personalBest = parseFloat(saved);
+  const saved = localStorage.getItem(PB_KEY);
+  if (saved) {
+    const parsed = parseFloat(saved);
+    if (Number.isFinite(parsed) && parsed > 0) personalBest = parsed;
+  }
 } catch (e) {}
+
+// =========================================================================
+// DOM REFERENCES
+// =========================================================================
+const canvas = document.getElementById('gl-canvas');
+const elLoading = document.getElementById('loading-screen');
+const elLoadingFill = document.getElementById('loading-bar-fill');
+const elLoadingRole = document.getElementById('loading-progress-role');
+const elLoadingPct = document.getElementById('loading-pct');
+const elLoadingStatus = document.getElementById('loading-status');
+const elWebglFallback = document.getElementById('webgl-fallback');
+const elWebglReason = document.getElementById('webgl-error-reason');
+const elContextLost = document.getElementById('context-lost-overlay');
+const elHud = document.getElementById('hud');
+
+const elTime = document.getElementById('hud-time');
+const elZone = document.getElementById('hud-zone');
+const elZoneShort = document.getElementById('hud-zone-short');
+const elSpeed = document.getElementById('hud-speed');
+const elSpeedBar = document.getElementById('hud-speed-bar');
+const elDist = document.getElementById('hud-dist');
+const elProg = document.getElementById('hud-prog');
+const elPB = document.getElementById('hud-pb');
+const elSplit = document.getElementById('split-badge');
+
+const elLaunchBar = document.getElementById('launch-bar');
+const elLaunchKicker = document.getElementById('launch-kicker');
+const elLaunchHead = document.getElementById('launch-head');
+
+const elModal = document.getElementById('overlay-modal');
+const elResCard = document.getElementById('result-card');
+const elResTag = document.getElementById('result-tag');
+const elResHead = document.getElementById('result-heading');
+const elResSub = document.getElementById('result-sub');
+const elStatTime = document.getElementById('stat-time');
+const elStatSpeed = document.getElementById('stat-speed');
+const elStatDist = document.getElementById('stat-dist');
+const elLbList = document.getElementById('lb-list');
+
+const elCallout = document.getElementById('callout');
+const elCalloutTitle = document.getElementById('callout-title');
+const elCalloutSub = document.getElementById('callout-sub');
+
+const elTouch = document.getElementById('touch-controls');
+const elTouchPedal = document.getElementById('t-pedal');
+const elTouchBrake = document.getElementById('t-brake');
+
+const btnPause = document.getElementById('btn-pause');
+const btnSettings = document.getElementById('btn-settings');
+const btnFullscreen = document.getElementById('btn-fullscreen');
+const btnRetryTop = document.getElementById('btn-retry-top');
+
+const dlgPause = document.getElementById('pause-dialog');
+const elPauseReason = document.getElementById('pause-reason');
+const btnPauseResume = document.getElementById('btn-pause-resume');
+const btnPauseRestart = document.getElementById('btn-pause-restart');
+const btnPauseSettings = document.getElementById('btn-pause-settings');
+const btnPauseFullscreen = document.getElementById('btn-pause-fullscreen');
+
+const dlgSettings = document.getElementById('settings-dialog');
+const btnSettingsClose = document.getElementById('btn-settings-close');
+const chkMotionBlur = document.getElementById('set-motion-blur');
+const chkDynRes = document.getElementById('set-dyn-res');
+const chkAutoPedal = document.getElementById('set-auto-pedal');
+const chkTouchBrake = document.getElementById('set-touch-brake');
+const chkSfx = document.getElementById('set-sfx');
+const chkMusic = document.getElementById('set-music');
+const elPerfReadout = document.getElementById('perf-readout');
+
+// =========================================================================
+// RUNTIME REFERENCES (initialized asynchronously)
+// =========================================================================
+let renderer = null;
+let textures = null;
+let world = null;
+let worldCam = null;
+let bikeRig = null;
+let postFX = null;
+let particles = null;
+let audio = null;
+
+let booted = false;
+let contextLost = false;
+let wasPausedByContext = false;
+let virtualTimeMode = false;
+let wipeoutModalTimer = null;
+
+let effectivePreset = 'high';
+let resScale = 1.0;
+let appliedDpr = 1.0;
+let avgFrameMs = 16.67;
+let perfCheckTimer = 0;
+let perfWarmup = 1.5;
+let lowFpsStreak = 0;
+let highFpsStreak = 0;
+let simTime = 0;
+let accumulator = 0;
+let lastNow = performance.now();
+
+let calloutTimer = 0;
+let splitTimer = 0;
+let lastContextCreationErr = '';
 
 const state = {
   mode: 'ready', // 'ready' | 'racing' | 'wipeout' | 'finished'
-  s: 5.5,
+  paused: false,
+  pauseReason: '',
+  s: START_S,
   d: 0.0,
   h: 0.0,
   speed: 0.0,
@@ -72,6 +238,8 @@ const state = {
   wheelRot: 0.0,
   pedalPhase: 0.0,
   forkComp: 0.0,
+  forkVel: 0.0,
+  landingPitch: 0.0,
   shake: 0.0,
   damage: 0.0,
   desat: 0.0,
@@ -79,42 +247,75 @@ const state = {
   topSpeedKmh: 0,
   zoneId: 0,
   wipeoutRoll: 0.0,
+  wipeoutDrop: 0.0,
+  jumpBufferTimer: 0.0,
+  coyoteTimer: 0.0,
+  jumpedSinceGround: false,
+  wallGrind: 0.0,
+  wallSide: 0,
+  wallHitCooldown: 0.0,
+  boostTimer: 0.0,
+  boostMaxSpeed: 24.5,
+  startedFromGate: true,
+  sectorsVisited: new Set([0]),
+  riddenDistance: 0.0,
+  isCompetitive: !isTestParam && !navigator.webdriver
+};
+
+const prevPose = {
+  s: START_S,
+  d: 0.0,
+  h: 0.0,
+  bank: 0.0,
+  steer: 0.0,
+  forkComp: 0.0,
+  landingPitch: 0.0,
+  wheelRot: 0.0,
+  wipeoutRoll: 0.0,
   wipeoutDrop: 0.0
 };
 
-const keys = { left: false, right: false, up: false, down: false, jump: false };
+function snapshotPose() {
+  prevPose.s = state.s;
+  prevPose.d = state.d;
+  prevPose.h = state.h;
+  prevPose.bank = state.bank;
+  prevPose.steer = state.steer;
+  prevPose.forkComp = state.forkComp;
+  prevPose.landingPitch = state.landingPitch;
+  prevPose.wheelRot = state.wheelRot;
+  prevPose.wipeoutRoll = state.wipeoutRoll;
+  prevPose.wipeoutDrop = state.wipeoutDrop;
+}
 
-// DOM References
-const elTime = document.getElementById('hud-time');
-const elZone = document.getElementById('hud-zone');
-const elZoneShort = document.getElementById('hud-zone-short');
-const elSpeed = document.getElementById('hud-speed');
-const elSpeedBar = document.getElementById('hud-speed-bar');
-const elDist = document.getElementById('hud-dist');
-const elProg = document.getElementById('hud-prog');
-const elPB = document.getElementById('hud-pb');
-const elSplit = document.getElementById('split-badge');
-const elLaunchBar = document.getElementById('launch-bar');
-const elModal = document.getElementById('overlay-modal');
-const elResCard = document.getElementById('result-card');
-const elResTag = document.getElementById('result-tag');
-const elResHead = document.getElementById('result-heading');
-const elResSub = document.getElementById('result-sub');
-const elStatTime = document.getElementById('stat-time');
-const elStatSpeed = document.getElementById('stat-speed');
-const elStatDist = document.getElementById('stat-dist');
-const elLbList = document.getElementById('lb-list');
-const elCallout = document.getElementById('callout');
-const elCalloutTitle = document.getElementById('callout-title');
-const elCalloutSub = document.getElementById('callout-sub');
-const btnTheme = document.getElementById('btn-theme');
-const btnQuality = document.getElementById('btn-quality');
-const btnSfx = document.getElementById('btn-sfx');
-const btnMusic = document.getElementById('btn-music');
-const elTouch = document.getElementById('touch-controls');
+const keys = { left: false, right: false, up: false, down: false, jumpHeld: false };
+const activeTouchPointers = {
+  left: new Set(),
+  right: new Set(),
+  up: new Set(),
+  down: new Set(),
+  jump: new Set()
+};
 
-let calloutTimer = 0;
-let splitTimer = 0;
+// =========================================================================
+// HELPERS: LOADING, FALLBACK, FORMATTING, UI SYNC
+// =========================================================================
+function setLoadingProgress(fraction, statusText) {
+  const pct = Math.round(clamp(fraction, 0, 1) * 100);
+  if (elLoadingFill) elLoadingFill.style.width = `${pct}%`;
+  if (elLoadingPct) elLoadingPct.textContent = `${pct}%`;
+  if (elLoadingRole) elLoadingRole.setAttribute('aria-valuenow', String(pct));
+  if (elLoadingStatus && statusText) elLoadingStatus.textContent = statusText;
+}
+
+function showWebGLFallback(reason) {
+  elLoading.hidden = true;
+  elHud.hidden = true;
+  elLaunchBar.style.display = 'none';
+  elTouch.classList.remove('active', 'racing-visible');
+  elWebglReason.textContent = reason || 'This browser or device could not initialize WebGL2 graphics.';
+  elWebglFallback.hidden = false;
+}
 
 function fmtTime(sec) {
   if (sec == null || !isFinite(sec)) return '--:--.--';
@@ -143,10 +344,17 @@ function renderPB() {
 }
 renderPB();
 
-function renderLeaderboard(finishedTime = null) {
+function renderLeaderboard(finishedTime = null, ranked = true) {
   const list = RIVALS.map((r) => ({ ...r, you: false }));
-  if (finishedTime != null) list.push({ name: 'YOU (RUN)', time: finishedTime, you: true });
-  else if (personalBest != null) list.push({ name: 'YOU (BEST)', time: personalBest, you: true });
+  if (finishedTime != null) {
+    list.push({
+      name: ranked ? 'YOU (RUN)' : 'YOU (UNRANKED)',
+      time: finishedTime,
+      you: true
+    });
+  } else if (personalBest != null) {
+    list.push({ name: 'YOU (BEST)', time: personalBest, you: true });
+  }
   list.sort((a, b) => a.time - b.time);
 
   elLbList.innerHTML = list.map((e, i) => `
@@ -157,9 +365,256 @@ function renderLeaderboard(finishedTime = null) {
   `).join('');
 }
 
+function updateLaunchCopy() {
+  if (settings.autoPedal) {
+    elLaunchKicker.textContent = 'GENOVA URBAN DH • AUTO-PEDAL ON';
+    elLaunchHead.innerHTML = 'DROP IN — <kbd>W</kbd> / <kbd>SPACE</kbd> OR TAP LAUNCH';
+  } else {
+    elLaunchKicker.textContent = 'GENOVA URBAN DH • MANUAL PEDAL';
+    elLaunchHead.innerHTML = 'HOLD <kbd>W</kbd> TO PEDAL — OR TAP LAUNCH';
+  }
+}
+
+function hasTouchHardware() {
+  return (
+    ('ontouchstart' in window) ||
+    (navigator.maxTouchPoints > 0) ||
+    Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+  );
+}
+
+function syncTouchControlsVisibility() {
+  const enabled = settings.touchMode === 'on' || (settings.touchMode === 'auto' && hasTouchHardware());
+  elTouch.classList.toggle('active', enabled);
+  elTouch.classList.toggle('racing-visible', enabled && state.mode === 'racing' && !state.paused && !contextLost);
+  elTouchPedal.classList.toggle('hidden', settings.autoPedal);
+  elTouchBrake.classList.toggle('hidden', !settings.touchBrake);
+}
+
+function clearAllInputs() {
+  keys.left = false;
+  keys.right = false;
+  keys.up = false;
+  keys.down = false;
+  keys.jumpHeld = false;
+  for (const key of Object.keys(activeTouchPointers)) {
+    activeTouchPointers[key].clear();
+  }
+  document.querySelectorAll('.t-btn.pressed').forEach((btn) => btn.classList.remove('pressed'));
+}
+
+// =========================================================================
+// GRAPHICS PRESETS & DYNAMIC RESOLUTION
+// =========================================================================
+function detectAutoTier(activeRenderer) {
+  let glRendererStr = '';
+  try {
+    const gl = activeRenderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      glRendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+    } else {
+      glRendererStr = String(gl.getParameter(gl.RENDERER) || '');
+    }
+  } catch (e) {}
+
+  if (/swiftshader|llvmpipe|software|mesa offscreen|basic render/i.test(glRendererStr)) {
+    return 'low';
+  }
+  const coarse = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  const smallScreen = Math.min(window.innerWidth, window.innerHeight) < 600;
+  const cores = navigator.hardwareConcurrency || 4;
+  if (coarse || smallScreen || cores <= 4) {
+    return 'medium';
+  }
+  return 'high';
+}
+
+function getEffectiveShadows() {
+  return settings.shadows !== null ? settings.shadows : QUALITY_TIERS[effectivePreset].shadows;
+}
+
+function getEffectiveMotionBlur() {
+  return settings.motionBlur !== null ? settings.motionBlur : QUALITY_TIERS[effectivePreset].motionBlur;
+}
+
+function applyResolution(force = false) {
+  if (!renderer || !worldCam || !bikeRig || !postFX) return;
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  const tier = QUALITY_TIERS[effectivePreset];
+  const baseDpr = Math.min(window.devicePixelRatio || 1, tier.maxDpr);
+  const targetDpr = clamp(baseDpr * resScale, 0.5, tier.maxDpr);
+
+  if (!force && Math.abs(targetDpr - appliedDpr) < 0.04) return;
+  appliedDpr = targetDpr;
+  renderer.setPixelRatio(appliedDpr);
+  renderer.setSize(w, h, false);
+  worldCam.aspect = w / h;
+  worldCam.far = tier.far;
+  worldCam.updateProjectionMatrix();
+  bikeRig.resize(w, h);
+  postFX.setSize(canvas.width, canvas.height);
+}
+
+function applyGraphicsConfig(resetScale = true) {
+  if (!renderer || !world || !postFX) return;
+  const tier = QUALITY_TIERS[effectivePreset];
+  if (resetScale) {
+    resScale = tier.baseScale;
+  } else {
+    resScale = clamp(resScale, tier.minScale, tier.maxScale);
+  }
+  world.setShadowQuality(getEffectiveShadows(), renderer);
+  postFX.setSamples(tier.samples);
+  applyResolution(true);
+  updatePerfReadout();
+}
+
+function applyPresetSetting(presetName) {
+  settings.preset = presetName;
+  if (presetName === 'auto') {
+    effectivePreset = detectAutoTier(renderer);
+  } else {
+    effectivePreset = QUALITY_TIERS[presetName] ? presetName : 'high';
+  }
+  lowFpsStreak = 0;
+  highFpsStreak = 0;
+  perfWarmup = 1.0;
+  saveSettings();
+  applyGraphicsConfig(true);
+  syncSettingsUI();
+}
+
+function updatePerfReadout() {
+  if (!elPerfReadout) return;
+  const fps = avgFrameMs > 0.1 ? Math.round(1000 / avgFrameMs) : 0;
+  const scalePct = Math.round(resScale * 100);
+  const modeLabel = settings.preset === 'auto' ? `AUTO (${effectivePreset.toUpperCase()})` : effectivePreset.toUpperCase();
+  elPerfReadout.textContent = `FPS ${fps} · Scale ${scalePct}% · Preset ${modeLabel}`;
+}
+
+function updateDynamicRes(frameDt) {
+  if (!booted || state.paused || contextLost || state.mode !== 'racing') return;
+  const ms = clamp(frameDt * 1000, 1, 120);
+  avgFrameMs = avgFrameMs * 0.92 + ms * 0.08;
+
+  if (perfWarmup > 0) {
+    perfWarmup -= frameDt;
+    return;
+  }
+  perfCheckTimer += frameDt;
+  if (perfCheckTimer < 1.2) return;
+  perfCheckTimer = 0;
+
+  if (settings.dynamicRes) {
+    const tier = QUALITY_TIERS[effectivePreset];
+    if (avgFrameMs > 23.0) {
+      highFpsStreak = 0;
+      if (resScale > tier.minScale + 0.01) {
+        resScale = Math.max(tier.minScale, +(resScale - 0.10).toFixed(2));
+        applyResolution(false);
+      } else if (settings.preset === 'auto') {
+        lowFpsStreak++;
+        const idx = TIER_ORDER.indexOf(effectivePreset);
+        if (lowFpsStreak >= 2 && idx > 0) {
+          effectivePreset = TIER_ORDER[idx - 1];
+          lowFpsStreak = 0;
+          applyGraphicsConfig(false);
+        }
+      }
+    } else if (avgFrameMs < 15.5) {
+      lowFpsStreak = 0;
+      highFpsStreak++;
+      if (highFpsStreak >= 2 && resScale < tier.maxScale - 0.01) {
+        resScale = Math.min(tier.maxScale, +(resScale + 0.08).toFixed(2));
+        highFpsStreak = 0;
+        applyResolution(false);
+      } else if (settings.preset === 'auto' && highFpsStreak >= 3) {
+        const idx = TIER_ORDER.indexOf(effectivePreset);
+        if (idx < TIER_ORDER.length - 1) {
+          effectivePreset = TIER_ORDER[idx + 1];
+          highFpsStreak = 0;
+          applyGraphicsConfig(false);
+        }
+      }
+    } else {
+      lowFpsStreak = Math.max(0, lowFpsStreak - 1);
+      highFpsStreak = Math.max(0, highFpsStreak - 1);
+    }
+  }
+  updatePerfReadout();
+}
+
+function applyTheme(key) {
+  if (!THEME_ORDER.includes(key)) return;
+  settings.theme = key;
+  saveSettings();
+  if (world && bikeRig) {
+    const envTex = world.applyTheme(key);
+    bikeRig.syncTheme(THEMES[key], envTex);
+  }
+  syncSettingsUI();
+}
+
+function cycleTheme() {
+  const nextIdx = (THEME_ORDER.indexOf(settings.theme) + 1) % THEME_ORDER.length;
+  applyTheme(THEME_ORDER[nextIdx]);
+}
+
+function syncSettingsUI() {
+  document.querySelectorAll('#preset-group [data-preset]').forEach((btn) => {
+    const active = btn.dataset.preset === settings.preset;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const activeShadow = getEffectiveShadows();
+  document.querySelectorAll('#shadow-group [data-shadow]').forEach((btn) => {
+    const active = btn.dataset.shadow === activeShadow;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll('#theme-group [data-theme]').forEach((btn) => {
+    const active = btn.dataset.theme === settings.theme;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll('#touch-group [data-touch]').forEach((btn) => {
+    const active = btn.dataset.touch === settings.touchMode;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  chkMotionBlur.checked = getEffectiveMotionBlur();
+  chkDynRes.checked = settings.dynamicRes;
+  chkAutoPedal.checked = settings.autoPedal;
+  chkTouchBrake.checked = settings.touchBrake;
+  chkSfx.checked = settings.sfx;
+  chkMusic.checked = settings.music;
+  updateLaunchCopy();
+  syncTouchControlsVisibility();
+  updatePerfReadout();
+}
+
+// =========================================================================
+// RACE LIFECYCLE (RESET, START, PAUSE, RESUME, WIPEOUT, FINISH)
+// =========================================================================
+function requestJump() {
+  if (state.mode !== 'racing' || state.paused || contextLost) return;
+  state.jumpBufferTimer = JUMP_BUFFER_TIME;
+}
+
 function resetRun(autoStart = false) {
+  if (wipeoutModalTimer) {
+    clearTimeout(wipeoutModalTimer);
+    wipeoutModalTimer = null;
+  }
+  if (dlgPause.open) dlgPause.close();
+  if (dlgSettings.open) dlgSettings.close();
+
   state.mode = autoStart ? 'racing' : 'ready';
-  state.s = 5.5;
+  state.paused = false;
+  state.pauseReason = '';
+  state.s = START_S;
   state.d = 0.0;
   state.h = 0.0;
   state.speed = autoStart ? 7.8 : 0.0;
@@ -168,6 +623,8 @@ function resetRun(autoStart = false) {
   state.steer = 0.0;
   state.bank = 0.0;
   state.forkComp = 0.0;
+  state.forkVel = 0.0;
+  state.landingPitch = 0.0;
   state.shake = 0.0;
   state.damage = 0.0;
   state.desat = 0.0;
@@ -176,27 +633,113 @@ function resetRun(autoStart = false) {
   state.zoneId = 0;
   state.wipeoutRoll = 0.0;
   state.wipeoutDrop = 0.0;
+  state.jumpBufferTimer = 0.0;
+  state.coyoteTimer = 0.0;
+  state.jumpedSinceGround = false;
+  state.wallGrind = 0.0;
+  state.wallSide = 0;
+  state.wallHitCooldown = 0.0;
+  state.boostTimer = 0.0;
+  state.boostMaxSpeed = 24.5;
+  state.startedFromGate = true;
+  state.sectorsVisited = new Set([0]);
+  state.riddenDistance = 0.0;
+  state.isCompetitive = !isTestParam && !navigator.webdriver;
+
+  accumulator = 0;
+  calloutTimer = 0;
+  splitTimer = 0;
+  elCallout.classList.remove('show');
+  elSplit.className = '';
 
   for (const ob of obstacles) ob.hit = false;
-  for (const r of ramps) r.launched = false;
+  for (const r of ramps) {
+    r.launched = false;
+    r.onRamp = false;
+    r.timedPop = false;
+  }
+
+  snapshotPose();
+  clearAllInputs();
+  if (audio) audio.setPaused(false);
 
   elModal.classList.remove('visible');
   elLaunchBar.style.display = autoStart ? 'none' : 'flex';
   elZone.textContent = ZONES[0].name;
   elZoneShort.textContent = ZONES[0].short;
-  if (autoStart) {
+  updateHudReadouts();
+  syncTouchControlsVisibility();
+
+  if (autoStart && audio) {
     audio.init();
     showCallout('DROP IN!', 'PORTO 27 DESCENT', 1.3);
   }
 }
 
 function startRace() {
-  if (state.mode !== 'ready') return;
-  audio.init();
+  if (!booted || state.mode !== 'ready' || contextLost) return;
+  if (audio) {
+    audio.init();
+    audio.setPaused(false);
+  }
   state.mode = 'racing';
+  state.paused = false;
   state.speed = Math.max(state.speed, 7.2);
+  state.startedFromGate = true;
+  state.sectorsVisited = new Set([0]);
+  state.riddenDistance = 0.0;
+  state.isCompetitive = !isTestParam && !navigator.webdriver;
   elLaunchBar.style.display = 'none';
+  syncTouchControlsVisibility();
   showCallout('DROP IN!', 'PORTO 27 DESCENT', 1.3);
+}
+
+function pauseGame(reason = 'manual') {
+  if (state.paused && dlgPause.open) return;
+  if (state.mode !== 'racing' && reason !== 'settings') return;
+
+  state.paused = true;
+  state.pauseReason = reason;
+  clearAllInputs();
+  if (audio) audio.setPaused(true);
+  syncTouchControlsVisibility();
+
+  const reasonText = reason === 'visibility'
+    ? 'Auto-paused while tab was hidden.'
+    : reason === 'context'
+      ? 'Graphics context interrupted — ready to resume.'
+      : `${ZONES[state.zoneId].name} · ${fmtTime(state.time)}`;
+  elPauseReason.textContent = reasonText;
+
+  if (reason !== 'context' && reason !== 'settings' && !dlgPause.open && !dlgSettings.open) {
+    dlgPause.showModal();
+  }
+}
+
+function resumeGame() {
+  if (contextLost) return;
+  state.paused = false;
+  state.pauseReason = '';
+  wasPausedByContext = false;
+  lastNow = performance.now();
+  accumulator = 0;
+  if (dlgPause.open) dlgPause.close();
+  if (audio) audio.setPaused(false);
+  syncTouchControlsVisibility();
+}
+
+function openSettings() {
+  syncSettingsUI();
+  if (state.mode === 'racing' && !state.paused) {
+    pauseGame('settings');
+  } else if (state.mode === 'racing' && state.paused) {
+    state.pauseReason = 'settings';
+    clearAllInputs();
+  } else {
+    clearAllInputs();
+  }
+  if (dlgPause.open) dlgPause.close();
+  if (!dlgSettings.open) dlgSettings.showModal();
 }
 
 function triggerWipeout(reason) {
@@ -204,99 +747,273 @@ function triggerWipeout(reason) {
   state.mode = 'wipeout';
   state.damage = 0.92;
   state.shake = 0.55;
-  audio.playImpact('wipeout');
+  state.wallGrind = Math.min(1, state.wallGrind);
+  if (audio) audio.playImpact('wipeout');
+  syncTouchControlsVisibility();
 
   const pt = sampleTrack(state.s);
-  particles.burstSparks(pt.x + pt.rx * state.d, pt.y + 0.4, pt.z + pt.rz * state.d, 22);
+  if (particles) {
+    particles.burstSparks(pt.x + pt.rx * state.d, pt.y + 0.4, pt.z + pt.rz * state.d, Math.round(22 * QUALITY_TIERS[effectivePreset].particleMult));
+  }
 
+  const raceDist = clamp(state.s - START_S, 0, RACE_DISTANCE);
   elResCard.classList.remove('win');
+  elResTag.classList.remove('unranked');
   elResTag.textContent = 'RACE STOPPED';
   elResHead.textContent = 'WIPEOUT';
   elResSub.textContent = `${reason} at ${Math.round(state.speed * 3.6)} km/h — ${ZONES[state.zoneId].name}`;
   elStatTime.textContent = fmtTime(state.time);
   elStatSpeed.textContent = `${state.topSpeedKmh} km/h`;
-  elStatDist.textContent = `${Math.round((state.s / TOTAL_LENGTH) * 100)}%`;
+  elStatDist.textContent = `${Math.round((raceDist / RACE_DISTANCE) * 100)}%`;
   renderLeaderboard(null);
 
-  setTimeout(() => {
+  if (wipeoutModalTimer) clearTimeout(wipeoutModalTimer);
+  wipeoutModalTimer = setTimeout(() => {
+    wipeoutModalTimer = null;
     if (state.mode === 'wipeout') elModal.classList.add('visible');
   }, 540);
 }
 
-function triggerFinish() {
+function triggerFinish(prevS, prevTime) {
   if (state.mode !== 'racing') return;
+  const seg = state.s - prevS;
+  if (seg > 0.0001 && prevS < FINISH_S) {
+    const frac = clamp((FINISH_S - prevS) / seg, 0, 1);
+    state.time = prevTime + (state.time - prevTime) * frac;
+  }
+  state.s = FINISH_S;
   state.mode = 'finished';
-  audio.playWin();
+  if (audio) audio.playWin();
+  syncTouchControlsVisibility();
 
   const finPt = sampleTrack(FINISH_S);
-  particles.burstConfetti(finPt.x, finPt.y, finPt.z, 90);
+  if (particles) {
+    particles.burstConfetti(finPt.x, finPt.y, finPt.z, Math.round(90 * QUALITY_TIERS[effectivePreset].particleMult));
+  }
+
+  const allSectorsVisited = [1, 2, 3, 4, 5].every((z) => state.sectorsVisited.has(z));
+  const competitiveValid = Boolean(
+    state.isCompetitive &&
+    state.startedFromGate &&
+    !navigator.webdriver &&
+    state.riddenDistance >= RACE_DISTANCE * 0.95 &&
+    state.time >= 45.0 &&
+    allSectorsVisited
+  );
 
   let isPB = false;
-  if (personalBest == null || state.time < personalBest) {
+  if (competitiveValid && (personalBest == null || state.time < personalBest)) {
     personalBest = state.time;
     isPB = true;
-    try { localStorage.setItem('genova_aaa_pb', String(personalBest)); } catch (e) {}
+    try { localStorage.setItem(PB_KEY, String(personalBest)); } catch (e) {}
     renderPB();
   }
 
   elResCard.classList.add('win');
-  elResTag.textContent = isPB ? 'NEW COURSE RECORD!' : 'STAGE COMPLETE';
+  elResTag.classList.toggle('unranked', !competitiveValid);
+  if (!competitiveValid) {
+    elResTag.textContent = 'UNRANKED TEST RUN';
+    elResSub.textContent = `Finish reached (${fmtTime(state.time)}) — score not recorded for leaderboard.`;
+  } else {
+    elResTag.textContent = isPB ? 'NEW COURSE RECORD!' : 'STAGE COMPLETE';
+    elResSub.textContent = `Porto 27 Crossed — Official Time ${fmtTime(state.time)}`;
+  }
   elResHead.textContent = 'FINISHED!';
-  elResSub.textContent = `Porto 27 Crossed — Official Time ${fmtTime(state.time)}`;
   elStatTime.textContent = fmtTime(state.time);
   elStatSpeed.textContent = `${state.topSpeedKmh} km/h`;
   elStatDist.textContent = '100%';
-  renderLeaderboard(state.time);
+  renderLeaderboard(state.time, competitiveValid);
+  updateHudReadouts();
   elModal.classList.add('visible');
 }
 
-function cycleTheme() {
-  themeIdx = (themeIdx + 1) % THEME_ORDER.length;
-  const key = THEME_ORDER[themeIdx];
-  const envTex = world.applyTheme(key);
-  bikeRig.syncTheme(THEMES[key], envTex);
-  btnTheme.textContent = THEMES[key].label;
+// =========================================================================
+// FULLSCREEN HELPER
+// =========================================================================
+function isFullscreenSupported() {
+  return Boolean(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
 }
 
-// Programmatic QA warp helper (no keyboard binding) for thorough multi-zone verification
-window.__QA_WARP = (sMeters) => {
-  audio.init();
-  const s = Math.max(0, Math.min(FINISH_S - 4, Number(sMeters) || 0));
-  state.mode = 'racing';
-  state.s = s;
-  state.d = 0;
-  state.h = 0;
-  state.speed = 15.5;
-  state.latVel = 0;
-  state.vertVel = 0;
-  state.wipeoutRoll = 0;
-  state.wipeoutDrop = 0;
-  state.desat = 0;
-  state.damage = 0;
-  elModal.classList.remove('visible');
-  elLaunchBar.style.display = 'none';
-  const pt = sampleTrack(s);
-  state.zoneId = pt.zoneId;
-  elZone.textContent = ZONES[pt.zoneId].name;
-  elZoneShort.textContent = ZONES[pt.zoneId].short;
-  return { s: state.s, zone: ZONES[pt.zoneId].name };
-};
+function getFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
 
-// Event Listeners
+async function toggleFullscreen() {
+  try {
+    if (getFullscreenElement()) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else if (document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    } else if (document.documentElement.webkitRequestFullscreen) {
+      document.documentElement.webkitRequestFullscreen();
+    }
+  } catch (e) {}
+  syncFullscreenUI();
+}
+
+function syncFullscreenUI() {
+  const supported = isFullscreenSupported();
+  btnFullscreen.hidden = !supported;
+  btnPauseFullscreen.hidden = !supported;
+  const active = Boolean(getFullscreenElement());
+  btnFullscreen.setAttribute('aria-pressed', String(active));
+  btnPauseFullscreen.textContent = active ? '⛶ EXIT FULLSCREEN' : '⛶ FULLSCREEN';
+}
+document.addEventListener('fullscreenchange', syncFullscreenUI);
+document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+syncFullscreenUI();
+
+// =========================================================================
+// DIALOG FALLBACKS & EVENT LISTENERS
+// =========================================================================
+// Progressive-enhancement fallback for <dialog closedby="any">
+if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e, dialog); });
+    dialog.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e, dialog)) dialog.close(); });
+  }
+}
+
+dlgPause.addEventListener('close', () => {
+  dlgPause.returnValue = '';
+  // If closed via Esc without opening settings and context is fine, resume cleanly
+  if (state.paused && state.pauseReason !== 'settings' && !dlgSettings.open && !contextLost) {
+    resumeGame();
+  }
+});
+
+dlgSettings.addEventListener('close', () => {
+  dlgSettings.returnValue = '';
+  if (state.mode === 'racing' && state.paused && state.pauseReason === 'settings' && !contextLost) {
+    elPauseReason.textContent = `${ZONES[state.zoneId].name} · ${fmtTime(state.time)}`;
+    dlgPause.showModal();
+  }
+});
+
+btnPause.addEventListener('click', () => {
+  if (state.mode === 'racing') {
+    if (state.paused) resumeGame();
+    else pauseGame('manual');
+  }
+});
+btnSettings.addEventListener('click', openSettings);
+btnFullscreen.addEventListener('click', toggleFullscreen);
+btnRetryTop.addEventListener('click', () => resetRun(true));
+
+document.getElementById('btn-launch').addEventListener('click', startRace);
+document.getElementById('btn-modal-retry').addEventListener('click', () => resetRun(true));
+document.getElementById('btn-modal-theme').addEventListener('click', cycleTheme);
+document.getElementById('btn-modal-settings').addEventListener('click', openSettings);
+
+btnPauseResume.addEventListener('click', resumeGame);
+btnPauseRestart.addEventListener('click', () => resetRun(true));
+btnPauseSettings.addEventListener('click', openSettings);
+btnPauseFullscreen.addEventListener('click', toggleFullscreen);
+btnSettingsClose.addEventListener('click', () => dlgSettings.close());
+
+document.getElementById('btn-webgl-retry').addEventListener('click', () => window.location.reload());
+document.getElementById('btn-context-reload').addEventListener('click', () => window.location.reload());
+
+// Settings Controls
+document.querySelectorAll('#preset-group [data-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => applyPresetSetting(btn.dataset.preset));
+});
+document.querySelectorAll('#shadow-group [data-shadow]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    settings.shadows = btn.dataset.shadow;
+    saveSettings();
+    if (world && renderer) world.setShadowQuality(settings.shadows, renderer);
+    syncSettingsUI();
+  });
+});
+document.querySelectorAll('#theme-group [data-theme]').forEach((btn) => {
+  btn.addEventListener('click', () => applyTheme(btn.dataset.theme));
+});
+document.querySelectorAll('#touch-group [data-touch]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    settings.touchMode = btn.dataset.touch;
+    saveSettings();
+    syncSettingsUI();
+  });
+});
+chkMotionBlur.addEventListener('change', () => {
+  settings.motionBlur = chkMotionBlur.checked;
+  saveSettings();
+  syncSettingsUI();
+});
+chkDynRes.addEventListener('change', () => {
+  settings.dynamicRes = chkDynRes.checked;
+  saveSettings();
+  syncSettingsUI();
+});
+chkAutoPedal.addEventListener('change', () => {
+  settings.autoPedal = chkAutoPedal.checked;
+  saveSettings();
+  syncSettingsUI();
+});
+chkTouchBrake.addEventListener('change', () => {
+  settings.touchBrake = chkTouchBrake.checked;
+  saveSettings();
+  syncSettingsUI();
+});
+chkSfx.addEventListener('change', () => {
+  settings.sfx = chkSfx.checked;
+  if (audio) audio.setSfxEnabled(settings.sfx);
+  saveSettings();
+});
+chkMusic.addEventListener('change', () => {
+  settings.music = chkMusic.checked;
+  if (audio) {
+    if (settings.music) audio.init();
+    audio.setMusicEnabled(settings.music);
+  }
+  saveSettings();
+});
+
+// Keyboard Controls
 window.addEventListener('keydown', (e) => {
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    if (!dlgSettings.open && !dlgPause.open) e.preventDefault();
+  }
+  if (dlgSettings.open) return;
+
+  if (e.code === 'KeyP' && !e.repeat) {
+    if (state.mode === 'racing') {
+      if (state.paused) resumeGame();
+      else pauseGame('manual');
+    }
+    return;
+  }
+  if (e.code === 'Escape' && !e.repeat && state.mode === 'racing' && !state.paused && !dlgPause.open) {
+    pauseGame('manual');
+    return;
+  }
+  if (dlgPause.open) return;
+
   if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = true;
   if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = true;
   if (e.code === 'KeyW' || e.code === 'ArrowUp') {
     keys.up = true;
-    if (state.mode === 'ready') startRace();
+    if (state.mode === 'ready' && !e.repeat) startRace();
   }
   if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = true;
   if (e.code === 'Space') {
-    keys.jump = true;
-    if (state.mode === 'ready') startRace();
+    if (!e.repeat && !keys.jumpHeld) {
+      keys.jumpHeld = true;
+      if (state.mode === 'ready') {
+        startRace();
+      } else {
+        requestJump();
+      }
+    }
   }
-  if (e.code === 'KeyR') resetRun(true);
+  if (e.code === 'KeyR' && !e.repeat) resetRun(true);
 });
 
 window.addEventListener('keyup', (e) => {
@@ -304,74 +1021,77 @@ window.addEventListener('keyup', (e) => {
   if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = false;
   if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = false;
   if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = false;
-  if (e.code === 'Space') keys.jump = false;
+  if (e.code === 'Space') keys.jumpHeld = false;
 });
 
-document.getElementById('btn-launch').addEventListener('click', startRace);
-document.getElementById('btn-retry-top').addEventListener('click', () => resetRun(true));
-document.getElementById('btn-modal-retry').addEventListener('click', () => resetRun(true));
-document.getElementById('btn-modal-theme').addEventListener('click', cycleTheme);
-btnTheme.addEventListener('click', cycleTheme);
-btnQuality.addEventListener('click', () => {
-  ultraFX = !ultraFX;
-  btnQuality.textContent = ultraFX ? 'Ultra FX' : 'High FX';
-});
-btnSfx.addEventListener('click', () => {
-  const on = audio.toggleSfx();
-  btnSfx.textContent = on ? '🔊 SFX' : '🔇 Muted';
-});
-btnMusic.addEventListener('click', () => {
-  const on = audio.toggleMusic();
-  btnMusic.textContent = on ? '🎵 Beat' : '🎵 Off';
+// Visibility / Focus Auto-Pause & Stuck-Key Safety
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearAllInputs();
+    if (state.mode === 'racing' && !state.paused) {
+      pauseGame('visibility');
+    }
+  } else {
+    lastNow = performance.now();
+  }
 });
 
-if (('ontouchstart' in window) || navigator.maxTouchPoints > 0) elTouch.classList.add('active');
-document.getElementById('btn-pad').addEventListener('click', () => elTouch.classList.toggle('active'));
+window.addEventListener('pagehide', () => {
+  clearAllInputs();
+  if (state.mode === 'racing' && !state.paused) {
+    pauseGame('visibility');
+  }
+});
 
-function bindTouch(id, key, autoStart = false) {
+window.addEventListener('blur', clearAllInputs);
+
+// Multi-Touch Pointer Bindings
+function bindTouchPointer(id, action, isJump = false) {
   const el = document.getElementById(id);
+  const pool = activeTouchPointers[action];
+
+  const syncPressed = () => {
+    const active = pool.size > 0;
+    el.classList.toggle('pressed', active);
+    if (!isJump) keys[action] = active;
+  };
+
   const down = (ev) => {
     ev.preventDefault();
-    keys[key] = true;
-    el.classList.add('pressed');
-    if (autoStart && state.mode === 'ready') startRace();
+    if (el.setPointerCapture && ev.pointerId != null) {
+      try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+    }
+    const wasEmpty = pool.size === 0;
+    pool.add(ev.pointerId ?? 'mouse');
+    syncPressed();
+    if (isJump && wasEmpty) {
+      requestJump();
+    }
   };
+
   const up = (ev) => {
-    ev.preventDefault();
-    keys[key] = false;
-    el.classList.remove('pressed');
+    pool.delete(ev.pointerId ?? 'mouse');
+    syncPressed();
   };
-  el.addEventListener('touchstart', down, { passive: false });
-  el.addEventListener('touchend', up, { passive: false });
-  el.addEventListener('touchcancel', up, { passive: false });
-  el.addEventListener('mousedown', down);
-  window.addEventListener('mouseup', () => { keys[key] = false; el.classList.remove('pressed'); });
-}
-bindTouch('t-left', 'left');
-bindTouch('t-right', 'right');
-bindTouch('t-pedal', 'up', true);
-bindTouch('t-brake', 'down');
-bindTouch('t-jump', 'jump', true);
 
-function handleResize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  const newDpr = Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(newDpr);
-  renderer.setSize(w, h, false);
-  worldCam.aspect = w / Math.max(1, h);
-  worldCam.updateProjectionMatrix();
-  bikeRig.resize(w, h);
-  postFX.setSize(canvas.width, canvas.height);
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  el.addEventListener('lostpointercapture', up);
 }
-window.addEventListener('resize', handleResize);
+
+bindTouchPointer('t-left', 'left', false);
+bindTouchPointer('t-right', 'right', false);
+bindTouchPointer('t-pedal', 'up', false);
+bindTouchPointer('t-brake', 'down', false);
+bindTouchPointer('t-jump', 'jump', true);
+
+window.addEventListener('resize', () => applyResolution(true));
+window.addEventListener('orientationchange', () => setTimeout(() => applyResolution(true), 80));
 
 // =========================================================================
-// PHYSICS STEP
+// FIXED-TIMESTEP PHYSICS
 // =========================================================================
-const lerp = (a, b, t) => a + (b - a) * t;
-const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-
 function stepPhysics(dt) {
   if (calloutTimer > 0) {
     calloutTimer -= dt;
@@ -384,7 +1104,17 @@ function stepPhysics(dt) {
 
   state.damage = Math.max(0, state.damage - dt * 2.1);
   state.shake = Math.max(0, state.shake - dt * 2.4);
-  state.forkComp = lerp(state.forkComp, 0, Math.min(1, dt * 11));
+  state.wallHitCooldown = Math.max(0, state.wallHitCooldown - dt);
+  state.boostTimer = Math.max(0, state.boostTimer - dt);
+  if (state.boostTimer <= 0) state.boostMaxSpeed = lerp(state.boostMaxSpeed, 24.5, Math.min(1, dt * 3.5));
+
+  // Damped spring-damper fork suspension
+  const springForce = -130 * state.forkComp - 14 * state.forkVel;
+  state.forkVel += springForce * dt;
+  state.forkComp = clamp(state.forkComp + state.forkVel * dt, -0.08, 0.24);
+  state.landingPitch = lerp(state.landingPitch, 0, Math.min(1, dt * 9.5));
+
+  const effectivePedal = (settings.autoPedal || keys.up) && !keys.down;
 
   if (state.mode === 'wipeout') {
     state.speed = Math.max(0, state.speed - 22 * dt);
@@ -392,17 +1122,25 @@ function stepPhysics(dt) {
     state.wipeoutRoll = lerp(state.wipeoutRoll, 1.12, dt * 6.5);
     state.wipeoutDrop = lerp(state.wipeoutDrop, 0.85, dt * 6.5);
     state.desat = lerp(state.desat, 0.65, dt * 3.0);
-    audio.update(dt, state, keys, false, false, false);
+    if (audio) audio.update(dt, state, false, false, false, false, false);
     return;
   }
 
   if (state.mode !== 'racing') {
-    audio.update(dt, state, keys, false, false, false);
+    if (audio) audio.update(dt, state, false, false, false, false, false);
     return;
   }
 
+  const prevS = state.s;
+  const prevD = state.d;
+  const prevH = state.h;
+  const prevTime = state.time;
+
   state.time += dt;
+  state.jumpBufferTimer = Math.max(0, state.jumpBufferTimer - dt);
+
   const pt = sampleTrack(state.s);
+  state.sectorsVisited.add(pt.zoneId);
 
   if (pt.zoneId !== state.zoneId) {
     state.zoneId = pt.zoneId;
@@ -413,13 +1151,15 @@ function stepPhysics(dt) {
     if (pt.zoneId >= 2) showSplit(state.time - SECTOR_PAR[pt.zoneId]);
   }
 
-  // Slope gravity + pedal boost - brake - aerodynamic drag
+  // Slope gravity + pedal/auto-pedal - brake - aerodynamic drag
   const grav = pt.slope * 36.5;
-  const pedal = keys.up ? 10.6 : 0;
+  const pedal = effectivePedal ? 10.6 : 0;
   const brake = keys.down ? 24.0 : 0;
   const drag = 0.0112 * state.speed * state.speed + 0.14 * state.speed;
+  const minSpeed = state.wallGrind < 0.25 ? 4.4 : 1.5;
+  const maxSpeed = state.boostTimer > 0 ? state.boostMaxSpeed : 24.5;
 
-  state.speed = clamp(state.speed + (grav + pedal - brake - drag) * dt, 4.4, 24.5);
+  state.speed = clamp(state.speed + (grav + pedal - brake - drag) * dt, minSpeed, maxSpeed);
   const kmh = Math.round(state.speed * 3.6);
   if (kmh > state.topSpeedKmh) state.topSpeedKmh = kmh;
 
@@ -432,146 +1172,294 @@ function stepPhysics(dt) {
   state.latVel = lerp(state.latVel, targetLat + centrifugal, Math.min(1, dt * 9.5));
 
   state.s += state.speed * dt;
+  state.riddenDistance += state.speed * dt;
   state.d += state.latVel * dt;
 
-  // Jump ramps
+  // Jump ramps with horizontal alignment & timed lip-pop reward
   let groundH = 0;
   for (const r of ramps) {
-    if (state.s >= r.s && state.s <= r.s + r.len && Math.abs(state.d - r.d) <= r.width * 0.56) {
-      const p = (state.s - r.s) / r.len;
-      groundH = Math.max(groundH, p * r.height);
-      if (p > 0.85 && !r.launched && state.h <= groundH + 0.2) {
-        r.launched = true;
-        state.vertVel = 5.6 + state.speed * 0.18;
-        state.speed = Math.min(25.0, state.speed + 2.4);
-        audio.playJump();
-        showCallout('BIG AIR!', 'SPEED BOOST', 1.2);
+    const rEnd = r.s + r.len;
+    const sweptOverlap = state.s >= r.s && prevS <= rEnd;
+    const latInside = Math.abs(state.d - r.d) <= r.width * 0.52;
+
+    if (!sweptOverlap || !latInside) {
+      if (state.s < r.s || state.s > rEnd || !latInside) r.onRamp = false;
+      continue;
+    }
+
+    const p = clamp((state.s - r.s) / r.len, 0, 1);
+    const rampH = p * r.height;
+    const canRideRamp = r.onRamp || p <= 0.30 || state.h >= rampH - 0.38;
+
+    if (!canRideRamp) continue;
+    r.onRamp = true;
+    groundH = Math.max(groundH, rampH);
+
+    const align = clamp(1 - Math.abs(state.d - r.d) / (r.width * 0.5), 0, 1);
+    const timedLipPop = p >= 0.62 && state.jumpBufferTimer > 0;
+    const lipCross = (p >= 0.85 || (prevS < rEnd && state.s >= r.s + r.len * 0.85)) && state.h <= groundH + 0.25;
+
+    if (!r.launched && (timedLipPop || lipCross)) {
+      const timedPop = timedLipPop || state.jumpBufferTimer > 0;
+      r.launched = true;
+      r.timedPop = timedPop;
+      state.jumpBufferTimer = 0;
+      state.coyoteTimer = 0;
+      state.jumpedSinceGround = true;
+
+      const alignMult = 0.72 + 0.28 * align;
+      const baseVert = (6.1 + state.speed * 0.19) * alignMult;
+      const popBonusV = timedPop ? 1.85 : 0;
+      state.vertVel = baseVert + popBonusV;
+      state.forkComp = -0.05;
+      state.forkVel = -0.45;
+
+      const speedAdd = (1.1 + 1.5 * align) + (timedPop ? 2.1 : 0);
+      state.boostTimer = Math.max(state.boostTimer, timedPop && align >= 0.65 ? 2.4 : (align >= 0.65 ? 1.6 : 0.8));
+      state.boostMaxSpeed = Math.max(state.boostMaxSpeed, timedPop && align >= 0.65 ? 28.0 : (align >= 0.65 ? 26.8 : 25.4));
+      state.speed = Math.min(state.boostMaxSpeed, state.speed + speedAdd);
+
+      if (align < 0.35) {
+        state.latVel += Math.sign(state.d - r.d || 1) * 1.4;
+      }
+
+      if (align >= 0.70 && timedPop) {
+        showCallout('PERFECT LAUNCH!', 'CENTER LINE + TIMED POP', 1.45);
+        if (audio) audio.playRampBoost(true);
+      } else if (timedPop) {
+        showCallout('TIMED POP!', 'AIR BOOST', 1.3);
+        if (audio) audio.playRampBoost(true);
+      } else if (align >= 0.70) {
+        showCallout('CLEAN LINE!', 'CENTER RAMP BOOST', 1.3);
+        if (audio) audio.playRampBoost(false);
+      } else if (align < 0.35) {
+        showCallout('EDGE CLIP', 'OFF-CENTER LAUNCH', 1.1);
+        if (audio) audio.playJump();
+      } else {
+        showCallout('BIG AIR!', 'RAMP BOOST', 1.2);
+        if (audio) audio.playRampBoost(false);
       }
     }
   }
 
-  const grounded = state.h <= groundH + 0.04;
-  if (keys.jump && grounded && state.vertVel <= 0.1) {
-    state.vertVel = 4.7;
-    audio.playJump();
+  // Grounding, coyote time, one-jump-per-press, midpoint jump integration
+  const wasAirborne = state.h > groundH + 0.002 || Math.abs(state.vertVel) > 0.05;
+  const onSurfaceNow = state.h <= groundH + 0.002 && Math.abs(state.vertVel) <= 0.05;
+
+  if (onSurfaceNow) {
+    state.coyoteTimer = COYOTE_TIME;
+    state.jumpedSinceGround = false;
+  } else {
+    state.coyoteTimer = Math.max(0, state.coyoteTimer - dt);
   }
 
-  if (!grounded || state.vertVel > 0) {
-    state.vertVel -= 15.8 * dt;
-    state.h += state.vertVel * dt;
+  if (state.jumpBufferTimer > 0 && (onSurfaceNow || state.coyoteTimer > 0) && !state.jumpedSinceGround) {
+    state.vertVel = JUMP_VEL;
+    state.jumpBufferTimer = 0;
+    state.coyoteTimer = 0;
+    state.jumpedSinceGround = true;
+    state.forkComp = -0.05;
+    state.forkVel = -0.45;
+    if (audio) audio.playJump();
+  }
+
+  if (!onSurfaceNow || state.vertVel > 0) {
+    const prevVertVel = state.vertVel;
+    const g = state.vertVel > 0 ? GRAVITY_UP : GRAVITY_DOWN;
+    const nextV = state.vertVel - g * dt;
+    state.h += (state.vertVel + nextV) * 0.5 * dt;
+    state.vertVel = nextV;
+
     if (state.h <= groundH) {
       state.h = groundH;
-      const imp = Math.abs(state.vertVel);
-      if (imp > 4.0) {
-        state.forkComp = Math.min(0.18, imp * 0.022);
-        state.shake = Math.max(state.shake, Math.min(0.18, imp * 0.016));
-        audio.playImpact('graze');
-        particles.burstDust(pt.x + pt.rx * state.d, pt.y + 0.15, pt.z + pt.rz * state.d, 14);
+      const imp = Math.abs(prevVertVel);
+      if (wasAirborne && imp > 1.5) {
+        state.forkVel += clamp(imp * 0.42, 0.55, 3.8);
+        state.landingPitch = -clamp(imp * 0.014, 0.02, 0.14);
+        state.shake = Math.max(state.shake, clamp((imp - 2.0) * 0.016, 0, 0.18));
+        if (audio) audio.playLanding(clamp(imp / 9.5, 0.2, 1.0));
+        if (particles && imp > 3.2) {
+          const dustCnt = Math.round((imp > 6.5 ? 16 : 8) * QUALITY_TIERS[effectivePreset].particleMult);
+          if (dustCnt > 0) particles.burstDust(pt.x + pt.rx * state.d, pt.y + 0.15, pt.z + pt.rz * state.d, dustCnt);
+        }
       }
       state.vertVel = 0;
+      state.jumpedSinceGround = false;
+      state.coyoteTimer = COYOTE_TIME;
+
+      // Consume any pre-landing buffered jump right on touchdown so rapid hops never get dropped
+      if (state.jumpBufferTimer > 0) {
+        state.vertVel = JUMP_VEL;
+        state.jumpBufferTimer = 0;
+        state.coyoteTimer = 0;
+        state.jumpedSinceGround = true;
+        state.forkComp = -0.05;
+        state.forkVel = -0.45;
+        if (audio) audio.playJump();
+      }
     }
   } else {
     state.h = groundH;
     if (pt.isStairs) {
       state.shake = Math.max(state.shake, 0.072);
-      state.forkComp = Math.max(state.forkComp, 0.065 * Math.abs(Math.sin(state.s * 3.8)));
+      state.forkComp = Math.max(state.forkComp, 0.055 * Math.abs(Math.sin(state.s * 3.8)));
     }
-    if (keys.down && state.speed > 10 && Math.random() < 0.25) {
+    if (particles && keys.down && state.speed > 10 && Math.random() < 0.25 * QUALITY_TIERS[effectivePreset].particleMult) {
       particles.burstDust(pt.x + pt.rx * state.d, pt.y + 0.08, pt.z + pt.rz * state.d, 1);
     }
   }
 
-  // Wall collision (crash pads cushion outer corners!)
+  // Wall collision & anti-wall-riding scrape accumulation
   const margin = pt.halfW - 0.44;
-  if (Math.abs(state.d) > margin) {
+  if (Math.abs(state.d) >= margin) {
     const side = Math.sign(state.d);
     const latImp = Math.abs(state.latVel);
     const padded = hasCrashPad(state.s, side);
     state.d = side * margin;
 
-    if (!padded && latImp > 6.2 && state.speed > 13.8) {
+    if (!padded && latImp > 5.2 && state.speed > 12.5) {
       triggerWipeout('Wall Slam');
       return;
     }
 
-    state.latVel = -side * Math.max(padded ? 3.8 : 2.6, latImp * 0.5);
-    state.speed *= padded ? 0.90 : 0.84;
-    state.damage = padded ? 0.22 : 0.36;
-    state.shake = Math.max(state.shake, padded ? 0.14 : 0.18);
-    audio.playImpact(padded ? 'pad' : 'graze');
-    if (!padded) particles.burstSparks(pt.x + pt.rx * state.d, pt.y + 0.5, pt.z + pt.rz * state.d, 10);
+    if (state.wallHitCooldown <= 0) {
+      state.wallGrind += padded ? 0.24 : 0.36;
+      state.wallHitCooldown = 0.18;
+      state.wallSide = side;
+      state.latVel = -side * Math.max(padded ? 3.5 : 2.3, latImp * 0.46);
+      state.speed = Math.max(1.5, state.speed * (padded ? 0.88 : 0.78));
+      state.damage = Math.max(state.damage, padded ? 0.22 : 0.36);
+      state.shake = Math.max(state.shake, padded ? 0.14 : 0.18);
+      if (audio) audio.playImpact(padded ? 'pad' : 'graze');
+      if (particles && !padded) {
+        const sparkCnt = Math.round(10 * QUALITY_TIERS[effectivePreset].particleMult);
+        if (sparkCnt > 0) particles.burstSparks(pt.x + pt.rx * state.d, pt.y + 0.5, pt.z + pt.rz * state.d, sparkCnt);
+      }
+    } else {
+      state.latVel = -side * Math.max(2.0, latImp * 0.35);
+    }
   }
 
-  // Street bin obstacle collision
+  // Continuous wall-grinding penalty while holding steering toward the wall
+  if (
+    state.wallSide !== 0 &&
+    Math.abs(state.d) > margin - 0.22 &&
+    Math.sign(state.d) === state.wallSide &&
+    steerIn * state.wallSide > 0
+  ) {
+    const nearPad = hasCrashPad(state.s, state.wallSide);
+    state.wallGrind += (nearPad ? 0.55 : 0.95) * dt;
+    state.speed = Math.max(1.5, state.speed - 12.0 * dt);
+    state.damage = Math.max(state.damage, state.wallGrind * 0.48);
+    state.shake = Math.max(state.shake, 0.08 + state.wallGrind * 0.12);
+  } else if (Math.abs(state.d) < margin - 0.28 || steerIn * state.wallSide < 0) {
+    state.wallGrind = Math.max(0, state.wallGrind - 0.60 * dt);
+    if (state.wallGrind === 0) state.wallSide = 0;
+  }
+
+  if (state.wallGrind >= 1.0) {
+    triggerWipeout(hasCrashPad(state.s, state.wallSide) ? 'Barrier Snag' : 'Wall Scrape — Handlebar Snag');
+    return;
+  }
+
+  // Swept street bin obstacle collision
+  const segLen = state.s - prevS;
   for (const ob of obstacles) {
     if (ob.hit) continue;
-    if (Math.abs(state.s - ob.s) < 0.72 && Math.abs(state.d - ob.d) < ob.radius + 0.36 && state.h < 0.96) {
+    const obMin = ob.s - 0.72;
+    const obMax = ob.s + 0.72;
+    if (state.s < obMin || prevS > obMax) continue;
+
+    const sampleT = segLen > 0.0001 ? clamp((ob.s - prevS) / segLen, 0, 1) : 1;
+    const dAt = lerp(prevD, state.d, sampleT);
+    const hAt = lerp(prevH, state.h, sampleT);
+
+    if (Math.abs(dAt - ob.d) < ob.radius + 0.36 && hAt < 0.96) {
       ob.hit = true;
-      if (state.speed > 10.5) {
+      if (state.speed > 9.0) {
         triggerWipeout('Street Bin Crash');
         return;
       } else {
-        state.speed *= 0.55;
+        state.speed = Math.max(1.5, state.speed * 0.45);
+        state.wallGrind = Math.min(0.95, state.wallGrind + 0.45);
         state.damage = 0.45;
         state.shake = 0.24;
-        audio.playImpact('graze');
+        if (audio) audio.playImpact('graze');
       }
     }
   }
 
   if (state.s >= FINISH_S) {
-    triggerFinish();
+    triggerFinish(prevS, prevTime);
     return;
   }
 
   state.bank = lerp(state.bank, -state.steer * 0.22 - pt.curv * state.speed * 0.012 + pt.bank * 0.5, Math.min(1, dt * 10));
   state.wheelRot += (state.speed / 0.30) * dt;
-  if (keys.up && grounded) state.pedalPhase += dt * 11.5;
+  if (effectivePedal && onSurfaceNow) state.pedalPhase += dt * 11.5;
 
-  audio.update(dt, state, keys, pt.isStairs, pt.zoneId === 2 || pt.zoneId === 5, pt.zoneId === 4);
+  if (audio) {
+    audio.update(dt, state, effectivePedal, keys.down, pt.isStairs, pt.zoneId === 2 || pt.zoneId === 5, pt.zoneId === 4);
+  }
 }
 
 // =========================================================================
-// MAIN LOOP
+// RENDER & MAIN LOOP
 // =========================================================================
 const eyeVec = new THREE.Vector3();
 const targetVec = new THREE.Vector3();
 const upVec = new THREE.Vector3();
+const interpState = { ...state };
 
-let lastNow = performance.now();
-function animate(now) {
-  requestAnimationFrame(animate);
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
-  lastNow = now;
-  const elapsed = now * 0.001;
+function updateHudReadouts() {
+  const raceDist = clamp(state.s - START_S, 0, RACE_DISTANCE);
+  elTime.textContent = fmtTime(state.time);
+  const kmh = Math.round(state.speed * 3.6);
+  elSpeed.textContent = String(kmh);
+  elSpeedBar.style.width = `${clamp((kmh / 90) * 100, 0, 100).toFixed(0)}%`;
+  elDist.textContent = `${Math.round(raceDist)} / ${RACE_DISTANCE} M`;
+  elProg.style.width = `${clamp((raceDist / RACE_DISTANCE) * 100, 0, 100).toFixed(1)}%`;
+}
 
-  stepPhysics(dt);
-  particles.update(dt);
-  world.updateWorld(elapsed);
+function renderFrame(alpha, dtForRig) {
+  if (!booted || contextLost || !renderer || !world || !bikeRig || !postFX) return;
 
-  const pt = sampleTrack(state.s);
-  const ptAhead = sampleTrack(state.s + 12.0);
+  const rS = lerp(prevPose.s, state.s, alpha);
+  const rD = lerp(prevPose.d, state.d, alpha);
+  const rH = lerp(prevPose.h, state.h, alpha);
+  const rBank = lerp(prevPose.bank, state.bank, alpha);
+  const rSteer = lerp(prevPose.steer, state.steer, alpha);
+  const rFork = lerp(prevPose.forkComp, state.forkComp, alpha);
+  const rPitch = lerp(prevPose.landingPitch, state.landingPitch, alpha);
+  const rWheel = lerp(prevPose.wheelRot, state.wheelRot, alpha);
+  const rWipeRoll = lerp(prevPose.wipeoutRoll, state.wipeoutRoll, alpha);
+  const rWipeDrop = lerp(prevPose.wipeoutDrop, state.wipeoutDrop, alpha);
+
+  const pt = sampleTrack(rS);
+  const ptAhead = sampleTrack(rS + 12.0);
   const speedNorm = clamp((state.speed - 11.0) / 13.5, 0, 1);
 
-  // Dynamic GoPro FOV Warp
   worldCam.fov = 68 + clamp(state.speed / 24, 0, 1) * 18;
   worldCam.updateProjectionMatrix();
 
   const sx = (Math.random() - 0.5) * state.shake * 0.22;
   const sy = (Math.random() - 0.5) * state.shake * 0.20;
-  const pedalBob = (keys.up && state.mode === 'racing') ? Math.sin(state.pedalPhase) * 0.025 : 0;
+  const effectivePedal = (settings.autoPedal || keys.up) && !keys.down;
+  const pedalBob = (effectivePedal && state.mode === 'racing' && !state.paused && rH < 0.06)
+    ? Math.sin(state.pedalPhase) * 0.025
+    : 0;
 
   eyeVec.set(
-    pt.x + pt.rx * (state.d + sx),
-    pt.y + 1.48 + state.h - state.wipeoutDrop - state.forkComp * 0.45 + pedalBob + sy,
-    pt.z + pt.rz * (state.d + sx)
+    pt.x + pt.rx * (rD + sx),
+    pt.y + 1.48 + rH - rWipeDrop - rFork * 0.45 + pedalBob + sy,
+    pt.z + pt.rz * (rD + sx)
   );
   targetVec.set(
-    ptAhead.x + ptAhead.rx * (state.d * 0.55 + state.steer * 1.1),
-    ptAhead.y + 1.18 + state.h * 0.35 - state.wipeoutDrop * 0.85,
-    ptAhead.z + ptAhead.rz * (state.d * 0.55 + state.steer * 1.1)
+    ptAhead.x + ptAhead.rx * (rD * 0.55 + rSteer * 1.1),
+    ptAhead.y + 1.18 + rH * 0.35 - rWipeDrop * 0.85,
+    ptAhead.z + ptAhead.rz * (rD * 0.55 + rSteer * 1.1)
   );
-  const roll = state.bank + state.wipeoutRoll;
+  const roll = rBank + rWipeRoll;
   upVec.set(pt.rx * Math.sin(roll), Math.cos(roll), pt.rz * Math.sin(roll)).normalize();
 
   worldCam.position.copy(eyeVec);
@@ -579,45 +1467,318 @@ function animate(now) {
   worldCam.lookAt(targetVec);
 
   world.updateSunFollow(eyeVec);
-  bikeRig.update(state, keys, dt, pt.isStairs);
 
+  interpState.mode = state.mode;
+  interpState.s = rS;
+  interpState.h = rH;
+  interpState.steer = rSteer;
+  interpState.forkComp = rFork;
+  interpState.landingPitch = rPitch;
+  interpState.wheelRot = rWheel;
+  interpState.pedalPhase = state.pedalPhase;
+  interpState.vertVel = state.vertVel;
+  interpState.wallGrind = state.wallGrind;
+  interpState.time = state.time;
+
+  bikeRig.update(interpState, effectivePedal, keys.down, dtForRig, pt.isStairs);
+
+  const tier = QUALITY_TIERS[effectivePreset];
   postFX.render(world.scene, worldCam, bikeRig, {
     speedNorm: state.mode === 'racing' ? speedNorm : 0,
-    exposure: THEMES[THEME_ORDER[themeIdx]].exposure,
+    exposure: THEMES[settings.theme].exposure,
     shake: state.shake,
     damage: state.damage,
     desat: state.desat,
-    time: elapsed,
-    ultra: ultraFX,
-    showBike: state.mode !== 'wipeout' || state.wipeoutRoll < 0.72
+    time: simTime,
+    motionBlur: getEffectiveMotionBlur(),
+    bloom: tier.bloom,
+    effects: tier.effects,
+    showBike: state.mode !== 'wipeout' || rWipeRoll < 0.72
   });
 
-  // Update HUD readouts
-  elTime.textContent = fmtTime(state.time);
-  const kmh = Math.round(state.speed * 3.6);
-  elSpeed.textContent = String(kmh);
-  elSpeedBar.style.width = `${clamp((kmh / 90) * 100, 0, 100).toFixed(0)}%`;
-  elDist.textContent = `${Math.min(TOTAL_LENGTH, Math.round(state.s))} / ${TOTAL_LENGTH} M`;
-  elProg.style.width = `${clamp((state.s / TOTAL_LENGTH) * 100, 0, 100).toFixed(1)}%`;
+  updateHudReadouts();
 }
 
-resetRun(false);
-renderLeaderboard(null);
-
-// Optional URL query params for direct zone preview / QA (?warp=380&theme=sunset)
-(() => {
-  const qs = new URLSearchParams(window.location.search);
-  const th = qs.get('theme');
-  if (th && THEME_ORDER.includes(th)) {
-    themeIdx = THEME_ORDER.indexOf(th);
-    const envTex = world.applyTheme(th);
-    bikeRig.syncTheme(THEMES[th], envTex);
-    btnTheme.textContent = THEMES[th].label;
+function advanceSimulation(frameDt, doRender = true) {
+  const clampedDt = clamp(frameDt, 0, MAX_FRAME_DT);
+  if (!state.paused && !contextLost && !document.hidden) {
+    accumulator += clampedDt;
+    let steps = 0;
+    while (accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
+      snapshotPose();
+      stepPhysics(FIXED_DT);
+      if (particles) particles.update(FIXED_DT);
+      simTime += FIXED_DT;
+      accumulator -= FIXED_DT;
+      steps++;
+    }
+    if (steps === MAX_SUBSTEPS) accumulator = 0;
+    if (doRender && world) world.updateWorld(simTime, QUALITY_TIERS[effectivePreset].crowdStride);
+    if (doRender) updateDynamicRes(clampedDt);
   }
-  const wp = qs.get('warp');
-  if (wp !== null && !isNaN(Number(wp))) {
-    window.__QA_WARP(Number(wp));
+  if (doRender) {
+    const alpha = clamp(accumulator / FIXED_DT, 0, 1);
+    renderFrame(alpha, clampedDt);
   }
-})();
+}
 
-requestAnimationFrame(animate);
+function animate(now) {
+  requestAnimationFrame(animate);
+  if (!booted || virtualTimeMode) {
+    lastNow = now;
+    return;
+  }
+  const frameDt = Math.max(0, (now - lastNow) / 1000);
+  lastNow = now;
+  advanceSimulation(frameDt);
+}
+
+// =========================================================================
+// SAFE WEBGL2 INITIALIZATION & CONTEXT RECOVERY
+// =========================================================================
+function initRenderer() {
+  canvas.addEventListener('webglcontextcreationerror', (e) => {
+    lastContextCreationErr = e.statusMessage || 'WebGL2 context creation was refused by the GPU driver.';
+  });
+
+  if (typeof WebGL2RenderingContext === 'undefined') {
+    throw new Error('Your browser does not support WebGL2.');
+  }
+
+  let r = null;
+  let firstErr = null;
+  try {
+    r = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+  } catch (err) {
+    firstErr = err;
+    try {
+      r = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        powerPreference: 'default'
+      });
+    } catch (err2) {
+      throw new Error(lastContextCreationErr || err2?.message || firstErr?.message || 'Unable to create WebGL2 context.');
+    }
+  }
+
+  const gl = r.getContext();
+  if (!r.capabilities.isWebGL2 || !gl || gl.isContextLost()) {
+    try { r.dispose(); } catch (e) {}
+    throw new Error(lastContextCreationErr || 'WebGL2 is required, but only WebGL1 or a lost context was returned.');
+  }
+
+  r.shadowMap.enabled = true;
+  r.shadowMap.type = THREE.PCFSoftShadowMap;
+  r.outputColorSpace = THREE.SRGBColorSpace;
+  r.toneMapping = THREE.ACESFilmicToneMapping;
+  r.toneMappingExposure = 1.05;
+  return r;
+}
+
+function attachContextHandlers() {
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    wasPausedByContext = state.mode === 'racing' && !state.paused;
+    if (state.mode === 'racing' && !state.paused) {
+      pauseGame('context');
+    } else {
+      clearAllInputs();
+    }
+    if (dlgPause.open) dlgPause.close();
+    elContextLost.hidden = false;
+    syncTouchControlsVisibility();
+  });
+
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    try {
+      markTexturesDirty(textures);
+      const freshEnv = world.onContextRestored(renderer);
+      bikeRig.syncTheme(THEMES[settings.theme], freshEnv);
+      postFX.recreate();
+      applyGraphicsConfig(false);
+      elContextLost.hidden = true;
+      lastNow = performance.now();
+      accumulator = 0;
+      renderFrame(0, 0);
+      if (wasPausedByContext && state.mode === 'racing') {
+        elPauseReason.textContent = 'Graphics context restored — ready to resume.';
+        if (!dlgPause.open && !dlgSettings.open) dlgPause.showModal();
+      }
+      syncTouchControlsVisibility();
+    } catch (err) {
+      showWebGLFallback(`Failed to restore WebGL2 resources: ${err?.message || 'unknown error'}`);
+    }
+  });
+}
+
+async function boot() {
+  setLoadingProgress(0.05, 'Checking WebGL2 graphics…');
+  try {
+    renderer = initRenderer();
+  } catch (err) {
+    console.error('WebGL2 init failed:', err);
+    showWebGLFallback(err?.message || 'WebGL2 could not be initialized on this device.');
+    return;
+  }
+
+  setLoadingProgress(0.12, 'WebGL2 ready — generating PBR textures…');
+  attachContextHandlers();
+
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  textures = await createPBRTexturesAsync(maxAniso, (frac, label) => {
+    setLoadingProgress(0.15 + frac * 0.53, `Building ${label}…`);
+  });
+
+  setLoadingProgress(0.76, 'Constructing Genova 1,500m course…');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  world = buildWorldScene(renderer, textures, settings.theme);
+  worldCam = new THREE.PerspectiveCamera(70, window.innerWidth / Math.max(1, window.innerHeight), 0.14, 560);
+
+  setLoadingProgress(0.86, 'Rigging cockpit, post-processing & audio…');
+  bikeRig = createBikeRig(textures, world.initialEnv);
+  effectivePreset = settings.preset === 'auto' ? detectAutoTier(renderer) : settings.preset;
+  postFX = createPostFX(renderer, canvas.width, canvas.height, QUALITY_TIERS[effectivePreset].samples);
+  particles = createParticles(world.scene, 260);
+  audio = createAudioEngine();
+  audio.setSfxEnabled(settings.sfx);
+  audio.setMusicEnabled(settings.music);
+
+  setLoadingProgress(0.94, 'Compiling shaders & applying presets…');
+  applyGraphicsConfig(true);
+  syncSettingsUI();
+  resetRun(false);
+  renderLeaderboard(null);
+
+  booted = true;
+  world.updateSunFollow(new THREE.Vector3(0, 216, 0));
+  try { renderer.compile(world.scene, worldCam); } catch (e) {}
+  renderFrame(0, 0);
+
+  setLoadingProgress(1.0, 'Porto 27 ready!');
+  elLoading.classList.add('fade-out');
+  setTimeout(() => { elLoading.hidden = true; }, 320);
+
+  lastNow = performance.now();
+  requestAnimationFrame(animate);
+}
+
+// =========================================================================
+// DEV-ONLY TEST HARNESS (tree-shaken completely from production bundles)
+// =========================================================================
+if (import.meta.env.DEV) {
+  window.__GENOVA_DEV__ = {
+    getState: () => ({
+      mode: state.mode,
+      paused: state.paused,
+      pauseReason: state.pauseReason,
+      s: state.s,
+      d: state.d,
+      h: state.h,
+      speed: state.speed,
+      latVel: state.latVel,
+      vertVel: state.vertVel,
+      steer: state.steer,
+      forkComp: state.forkComp,
+      forkVel: state.forkVel,
+      landingPitch: state.landingPitch,
+      wallGrind: state.wallGrind,
+      wallSide: state.wallSide,
+      boostTimer: state.boostTimer,
+      boostMaxSpeed: state.boostMaxSpeed,
+      time: state.time,
+      zoneId: state.zoneId,
+      topSpeedKmh: state.topSpeedKmh,
+      jumpBufferTimer: state.jumpBufferTimer,
+      jumpedSinceGround: state.jumpedSinceGround,
+      riddenDistance: state.riddenDistance,
+      sectorsVisited: Array.from(state.sectorsVisited),
+      isCompetitive: state.isCompetitive,
+      effectivePreset,
+      resScale,
+      appliedDpr,
+      avgFrameMs,
+      shadowMapEnabled: renderer ? renderer.shadowMap.enabled : false,
+      shadowSize: world ? world.sunLight.shadow.mapSize.x : 0,
+      contextLost,
+      ramps: ramps.map((r) => ({ s: r.s, len: r.len, height: r.height, d: r.d, width: r.width, launched: r.launched, timedPop: r.timedPop }))
+    }),
+    getConfig: () => ({
+      START_S,
+      RACE_DISTANCE,
+      FINISH_S,
+      FIXED_DT,
+      JUMP_VEL,
+      GRAVITY_UP,
+      GRAVITY_DOWN,
+      JUMP_BUFFER_TIME,
+      COYOTE_TIME,
+      ramps: ramps.map((r) => ({ s: r.s, len: r.len, height: r.height, d: r.d, width: r.width })),
+      obstacles: obstacles.map((o) => ({ s: o.s, d: o.d, radius: o.radius }))
+    }),
+    warp: (sMeters, dMeters = 0, speed = 15.5) => {
+      state.isCompetitive = false;
+      state.mode = 'racing';
+      state.paused = false;
+      state.s = clamp(Number(sMeters) || 0, START_S, FINISH_S - 1);
+      state.d = Number(dMeters) || 0;
+      state.h = 0;
+      state.speed = Number(speed) || 15.5;
+      state.latVel = 0;
+      state.vertVel = 0;
+      state.wallGrind = 0;
+      state.wallSide = 0;
+      state.wallHitCooldown = 0;
+      state.forkComp = 0;
+      state.forkVel = 0;
+      state.jumpBufferTimer = 0;
+      state.jumpedSinceGround = false;
+      state.wipeoutRoll = 0;
+      state.wipeoutDrop = 0;
+      state.damage = 0;
+      state.desat = 0;
+      for (const r of ramps) {
+        r.launched = false;
+        r.onRamp = false;
+        r.timedPop = false;
+      }
+      for (const ob of obstacles) ob.hit = false;
+      const pt = sampleTrack(state.s);
+      state.zoneId = pt.zoneId;
+      elZone.textContent = ZONES[pt.zoneId].name;
+      elZoneShort.textContent = ZONES[pt.zoneId].short;
+      elModal.classList.remove('visible');
+      elLaunchBar.style.display = 'none';
+      snapshotPose();
+      syncTouchControlsVisibility();
+      return { s: state.s, d: state.d, zone: ZONES[pt.zoneId].name };
+    },
+    setVirtualTime: (enabled) => {
+      virtualTimeMode = Boolean(enabled);
+      lastNow = performance.now();
+    },
+    stepFrames: (count, frameDt, doRender = true) => {
+      for (let i = 0; i < count; i++) advanceSimulation(frameDt, doRender);
+    },
+    setKeys: (partial) => {
+      Object.assign(keys, partial);
+    },
+    triggerJump: () => requestJump(),
+    setSettings: (partial) => {
+      Object.assign(settings, partial);
+      if (partial.preset) applyPresetSetting(partial.preset);
+      else if (partial.shadows !== undefined && world && renderer) world.setShadowQuality(getEffectiveShadows(), renderer);
+      if (partial.theme) applyTheme(partial.theme);
+      syncSettingsUI();
+    }
+  };
+}
+
+boot();

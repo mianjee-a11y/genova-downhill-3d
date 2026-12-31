@@ -8,13 +8,15 @@ export const ZONES = [
   { id: 2, start: 260,  end: 590,  name: 'VICOLI ALLEY',        sub: 'SECTOR 2 — MEDIEVAL STONE CREUZA', short: 'VICOLI' },
   { id: 3, start: 590,  end: 820,  name: 'SCALINATA STAIRS',    sub: 'SECTOR 3 — STAIRCASE PLUNGE',     short: 'STAIRS' },
   { id: 4, start: 820,  end: 1190, name: 'FESTIVAL AVENUE',     sub: 'SECTOR 4 — CURVA 9 CROWD RUN',    short: 'CURVA 9' },
-  { id: 5, start: 1190, end: 1500, name: 'PORTO 27 SPRINT',     sub: 'FINAL SECTOR — HARBOR CHICANE',   short: 'HARBOR' }
+  { id: 5, start: 1190, end: 1530, name: 'PORTO 27 SPRINT',     sub: 'FINAL SECTOR — HARBOR CHICANE',   short: 'HARBOR' }
 ];
 
-export const TOTAL_LENGTH = 1500;
+export const START_S = 6.0;
+export const RACE_DISTANCE = 1500;
+export const TOTAL_LENGTH = 1530;
 export const SEG_LEN = 2.0;
 export const NUM_SEGS = Math.floor(TOTAL_LENGTH / SEG_LEN);
-export const FINISH_S = 1482;
+export const FINISH_S = START_S + RACE_DISTANCE;
 
 export const trackPts = [];
 
@@ -135,13 +137,13 @@ binSpots.forEach((s, idx) => {
   });
 });
 
-// Wooden scaffolding jump ramps for dramatic airtime & boost
+// Wooden scaffolding jump ramps distributed across horizontal lines for alignment & timing rewards
 export const ramps = [
-  { s: 244, len: 6.5, height: 1.05, d: 0, width: 2.7, launched: false },
-  { s: 572, len: 6.0, height: 0.95, d: 0, width: 2.3, launched: false },
-  { s: 775, len: 8.0, height: 1.40, d: 0, width: 2.9, launched: false },
-  { s: 1098, len: 7.5, height: 1.25, d: 0, width: 3.1, launched: false },
-  { s: 1425, len: 7.0, height: 1.15, d: 0, width: 2.9, launched: false }
+  { s: 244,  len: 6.5, height: 1.05, d: -0.78, width: 1.95, launched: false, onRamp: false, timedPop: false },
+  { s: 572,  len: 6.0, height: 0.95, d:  0.58, width: 1.75, launched: false, onRamp: false, timedPop: false },
+  { s: 775,  len: 8.0, height: 1.35, d:  0.00, width: 2.15, launched: false, onRamp: false, timedPop: false },
+  { s: 1098, len: 7.5, height: 1.25, d:  1.15, width: 2.10, launched: false, onRamp: false, timedPop: false },
+  { s: 1425, len: 7.0, height: 1.15, d: -1.05, width: 2.10, launched: false, onRamp: false, timedPop: false }
 ];
 
 // Check whether a given (s, side) segment has a quilted vinyl crash pad installed

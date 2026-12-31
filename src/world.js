@@ -202,7 +202,7 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
   scene.add(skyMesh);
 
   // PMREM Environment Generator for genuine PBR sky/sea/terracotta reflections!
-  const pmrem = new THREE.PMREMGenerator(renderer);
+  let pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   let envRT = null;
 
@@ -844,23 +844,42 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
   seaMesh.position.set(-400, -18, -650);
   scene.add(seaMesh);
 
-  // 3D Wooden Scaffolding Jump Ramps
+  // 3D Wooden Scaffolding Jump Ramps (horizontally varied with centerline & lip cues)
+  const rampCenterStripMat = new THREE.MeshStandardMaterial({
+    color: 0xe5b822, emissive: 0x5c4600, emissiveIntensity: 0.35, roughness: 0.42, metalness: 0.08
+  });
+  const rampLipMat = new THREE.MeshStandardMaterial({
+    color: 0xffd54f, emissive: 0x705000, emissiveIntensity: 0.42, roughness: 0.35, metalness: 0.1
+  });
   for (const r of ramps) {
     const pS = sampleTrack(r.s);
+    const pM = sampleTrack(r.s + r.len * 0.5);
     const pE = sampleTrack(r.s + r.len);
     const deckLen = Math.hypot(r.len, r.height + (pS.y - pE.y));
     const pitch = Math.atan2(r.height - (pS.y - pE.y), r.len);
-    const cx = (pS.x + pE.x) * 0.5 + pS.rx * r.d;
-    const cy = (pS.y + pE.y + r.height) * 0.5;
-    const cz = (pS.z + pE.z) * 0.5 + pS.rz * r.d;
+    const cx = pM.x + pM.rx * r.d;
+    const cy = (pS.y + pE.y) * 0.5 + pM.bank * r.d + r.height * 0.5;
+    const cz = pM.z + pM.rz * r.d;
 
     const rampGrp = new THREE.Group();
     rampGrp.position.set(cx, cy, cz);
-    rampGrp.rotation.y = -pS.yaw;
+    rampGrp.rotation.y = -pM.yaw;
     const deck = new THREE.Mesh(new THREE.BoxGeometry(r.width, 0.14, deckLen), MAT.wood);
     deck.rotation.x = pitch;
     deck.castShadow = true;
     deck.receiveShadow = true;
+
+    // Gold Porto 27 centerline alignment guide strip
+    const guideStrip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.015, deckLen * 0.96), rampCenterStripMat);
+    guideStrip.position.set(0, 0.075, 0);
+    guideStrip.receiveShadow = true;
+    deck.add(guideStrip);
+
+    // High-contrast takeoff lip edge warning stripe (at -Z lip end)
+    const lipStripe = new THREE.Mesh(new THREE.BoxGeometry(r.width * 0.98, 0.02, 0.32), rampLipMat);
+    lipStripe.position.set(0, 0.077, -deckLen * 0.5 + 0.16);
+    deck.add(lipStripe);
+
     rampGrp.add(deck);
 
     // Side structural support legs
@@ -1026,6 +1045,68 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
     return buildEnvironmentMap(th);
   }
 
+  let crowdFrame = 0;
+  function updateWorld(time, stride = 1) {
+    crowdFrame++;
+    const step = Math.max(1, stride | 0);
+    if (step === 1 || crowdFrame % step === 0) {
+      updateCrowd(time);
+    }
+  }
+
+  function setShadowQuality(level, activeRenderer) {
+    if (!activeRenderer) return;
+    const prevEnabled = activeRenderer.shadowMap.enabled;
+    const maxTex = activeRenderer.capabilities.maxTextureSize || 2048;
+
+    if (level === 'off') {
+      activeRenderer.shadowMap.enabled = false;
+      sunLight.castShadow = false;
+    } else {
+      const sizeMap = { low: 512, medium: 1024, high: 2048 };
+      const targetSize = Math.min(sizeMap[level] || 1024, maxTex);
+      activeRenderer.shadowMap.enabled = true;
+      sunLight.castShadow = true;
+      activeRenderer.shadowMap.type = (level === 'low') ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+      if (sunLight.shadow.mapSize.x !== targetSize || sunLight.shadow.mapSize.y !== targetSize) {
+        sunLight.shadow.mapSize.set(targetSize, targetSize);
+        if (sunLight.shadow.map) {
+          sunLight.shadow.map.dispose();
+          sunLight.shadow.map = null;
+        }
+      }
+    }
+
+    if (prevEnabled !== activeRenderer.shadowMap.enabled) {
+      scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => { if (m) m.needsUpdate = true; });
+        } else {
+          obj.material.needsUpdate = true;
+        }
+      });
+    }
+    activeRenderer.shadowMap.needsUpdate = true;
+  }
+
+  function onContextRestored(activeRenderer) {
+    if (pmrem) pmrem.dispose();
+    pmrem = new THREE.PMREMGenerator(activeRenderer || renderer);
+    pmrem.compileEquirectangularShader();
+    if (envRT) {
+      envRT.dispose();
+      envRT = null;
+    }
+    if (sunLight.shadow.map) {
+      sunLight.shadow.map.dispose();
+      sunLight.shadow.map = null;
+    }
+    const freshEnv = applyTheme(currentThemeKey);
+    if (activeRenderer) activeRenderer.shadowMap.needsUpdate = true;
+    return freshEnv;
+  }
+
   const initialEnv = buildEnvironmentMap(theme);
 
   return {
@@ -1035,6 +1116,8 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
     initialEnv,
     applyTheme,
     updateSunFollow,
-    updateWorld: (time) => updateCrowd(time)
+    updateWorld,
+    setShadowQuality,
+    onContextRestored
   };
 }

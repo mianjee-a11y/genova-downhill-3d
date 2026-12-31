@@ -123,12 +123,37 @@ function makeCanvas(size) {
 // =========================================================================
 // PROCEDURAL PBR TEXTURE PACK (20+ High-Detail Materials)
 // =========================================================================
-export function createPBRTextures(maxAniso = 8) {
+function createTextureBuilders(maxAniso = 8) {
   const aniso = Math.min(8, maxAniso || 4);
-  const T = {};
+  const builders = [];
+  const register = (key, label, fn) => builders.push({ key, label, fn });
+  const LABELS = {
+    cobble: 'Basalt cobblestone',
+    overlookRoad: 'Coastal overlook road',
+    launchFloor: 'Launch bay concrete',
+    ochrePlaster: 'Genoese ochre plaster',
+    stoneWall: 'Medieval stone masonry',
+    stairs: 'Scalinata stairs',
+    asphalt: 'Festival avenue asphalt',
+    crashPad: 'Safety crash pads',
+    banner: 'Race banners',
+    fence: 'Coastal guard fencing',
+    roofTile: 'Terracotta roof tiles',
+    wood: 'Scaffolding ramp timber',
+    container: 'Porto 27 container',
+    grate: 'Drainage grates',
+    foliage: 'Mediterranean foliage',
+    shutter: 'Louvered shutters',
+    jersey: 'Rider jersey weave',
+    carbon: 'Carbon weave cockpit',
+    tire: 'Downhill tire tread',
+    finish: 'Finish gantry banner',
+    telemetryScreen: 'Launch telemetry display',
+    bin: 'Course hazard bins'
+  };
 
   // 1. Medieval Basalt Cobblestone Setts (Vicoli & Final Sprint)
-  T.cobble = (() => {
+  register('cobble', LABELS.cobble || 'cobble', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -217,10 +242,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.8), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 2. Overlook Sun-Bleached Ligurian Concrete Paving (Zone 1)
-  T.overlookRoad = (() => {
+  register('overlookRoad', LABELS.overlookRoad || 'overlookRoad', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -285,10 +310,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.2), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 3. Dark Grit Launch Container Floor with GENOVA Stencil
-  T.launchFloor = (() => {
+  register('launchFloor', LABELS.launchFloor || 'launchFloor', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -348,10 +373,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.0), { repeat: false, maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { repeat: false, maxAniso: aniso })
     };
-  })();
+  });
 
   // 4. Weathered Genoese Ochre Plaster Stucco Wall (with peeling brick & rain streaks)
-  T.ochrePlaster = (() => {
+  register('ochrePlaster', LABELS.ochrePlaster || 'ochrePlaster', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -413,10 +438,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.8), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 5. Ancient Medieval Ashlar Stone Masonry (Vicoli Corridor)
-  T.stoneWall = (() => {
+  register('stoneWall', LABELS.stoneWall || 'stoneWall', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -489,10 +514,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 4.2), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 6. Worn Limestone Stairs Texture (for actual 3D stair steps!)
-  T.stairs = (() => {
+  register('stairs', LABELS.stairs || 'stairs', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -527,10 +552,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.8), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 7. European Dark Tarmac / Asphalt (Festival Avenue Zone 4)
-  T.asphalt = (() => {
+  register('asphalt', LABELS.asphalt || 'asphalt', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -569,10 +594,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.2), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 8. Quilted Royal-Navy / Off-White Vinyl Crash Pad (with folds & seam normal map!)
-  T.crashPad = (() => {
+  register('crashPad', LABELS.crashPad || 'crashPad', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const rgh = new Float32Array(S * S);
@@ -622,10 +647,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.0), { maxAniso: aniso }),
       roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 9. Festival Crowd Banner Vinyl ("SOLITO • CURVA 9 • GENOVA DH")
-  T.banner = (() => {
+  register('banner', LABELS.banner || 'banner', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -683,10 +708,10 @@ export function createPBRTextures(maxAniso = 8) {
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.2), { maxAniso: aniso }),
       roughness: 0.64
     };
-  })();
+  });
 
   // 10. Galvanized Diamond Chain-Link Fence (alpha cutout)
-  T.fence = (() => {
+  register('fence', LABELS.fence || 'fence', () => {
     const S = 256;
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
@@ -708,10 +733,10 @@ export function createPBRTextures(maxAniso = 8) {
     return {
       map: wrapTex(c, { srgb: true, maxAniso: aniso })
     };
-  })();
+  });
 
   // 11. Terracotta Italian Curved Roof Tiles
-  T.roofTile = (() => {
+  register('roofTile', LABELS.roofTile || 'roofTile', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -754,10 +779,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.8), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 12. Weathered Timber Scaffolding Wood Planks (Ramps)
-  T.wood = (() => {
+  register('wood', LABELS.wood || 'wood', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -801,10 +826,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.6), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 13. Corrugated Shipping Container Steel (Launch Gate Tunnel)
-  T.container = (() => {
+  register('container', LABELS.container || 'container', () => {
     const S = 512;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -839,10 +864,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.6), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 14. Cast-Iron Storm Drain Grate (Festival Avenue)
-  T.grate = (() => {
+  register('grate', LABELS.grate || 'grate', () => {
     const S = 256;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -862,10 +887,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.0), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 15. Natural Desaturated Mediterranean Pine / Olive Branch Alpha Card
-  T.foliage = (() => {
+  register('foliage', LABELS.foliage || 'foliage', () => {
     const S = 256;
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
@@ -896,10 +921,10 @@ export function createPBRTextures(maxAniso = 8) {
     return {
       map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso })
     };
-  })();
+  });
 
   // 16. Dark-Green Louvered Genoese Wooden Shutters
-  T.shutter = (() => {
+  register('shutter', LABELS.shutter || 'shutter', () => {
     const S = 256;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -924,10 +949,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 3.0), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 17. Rider Off-White Downhill Jersey + UCI Rainbow Cuff Stripes
-  T.jersey = (() => {
+  register('jersey', LABELS.jersey || 'jersey', () => {
     const S = 256;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -963,10 +988,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 1.8), { repeat: false, maxAniso: aniso })
     };
-  })();
+  });
 
   // 18. Carbon Twill Weave (Handlebars, Crown, Mudguard)
-  T.carbon = (() => {
+  register('carbon', LABELS.carbon || 'carbon', () => {
     const S = 128;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -991,10 +1016,10 @@ export function createPBRTextures(maxAniso = 8) {
     const normalMap = wrapTex(heightToNormalCanvas(h, S, 1.6), { maxAniso: aniso });
     normalMap.repeat.set(6, 2);
     return { map, normalMap };
-  })();
+  });
 
   // 19. Knobby MTB Tire Rubber Tread
-  T.tire = (() => {
+  register('tire', LABELS.tire || 'tire', () => {
     const S = 256;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -1013,10 +1038,10 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.8), { maxAniso: aniso })
     };
-  })();
+  });
 
   // 20. Finish Gantry Banner
-  T.finish = (() => {
+  register('finish', LABELS.finish || 'finish', () => {
     const S = 512;
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
@@ -1038,10 +1063,10 @@ export function createPBRTextures(maxAniso = 8) {
     ctx.font = '800 28px ui-monospace, monospace';
     ctx.fillText('GENOVA  •  PORTO 27', S / 2, S * 0.66);
     return { map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso }) };
-  })();
+  });
 
   // 21. Launch Bay Diegetic Telemetry Screen
-  T.telemetryScreen = (() => {
+  register('telemetryScreen', LABELS.telemetryScreen || 'telemetryScreen', () => {
     const c = makeCanvas(512);
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#0d131d';
@@ -1073,10 +1098,10 @@ export function createPBRTextures(maxAniso = 8) {
     ctx.fillText('GATE OPEN — DROP IN', 256, 437);
 
     return { map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso }) };
-  })();
+  });
 
   // 22. Red / Orange Ribbed Street Waste Bin Plastic
-  T.bin = (() => {
+  register('bin', LABELS.bin || 'bin', () => {
     const S = 256;
     const h = new Float32Array(S * S);
     const c = makeCanvas(S);
@@ -1098,10 +1123,44 @@ export function createPBRTextures(maxAniso = 8) {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
       normalMap: wrapTex(heightToNormalCanvas(h, S, 2.0), { maxAniso: aniso })
     };
-  })();
+  });
 
   // Helper lerp
   function lerp(a, b, t) { return a + (b - a) * t; }
 
+  return builders;
+}
+
+export function createPBRTextures(maxAniso = 8) {
+  const T = {};
+  for (const b of createTextureBuilders(maxAniso)) {
+    T[b.key] = b.fn();
+  }
   return T;
+}
+
+export async function createPBRTexturesAsync(maxAniso = 8, onProgress = null) {
+  const builders = createTextureBuilders(maxAniso);
+  const T = {};
+  const total = builders.length;
+  for (let i = 0; i < total; i++) {
+    const b = builders[i];
+    if (onProgress) onProgress(i / total, b.label);
+    T[b.key] = b.fn();
+    if (onProgress) onProgress((i + 1) / total, b.label);
+    if ((i + 1) % 3 === 0 || i === total - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  return T;
+}
+
+export function markTexturesDirty(T) {
+  if (!T) return;
+  for (const entry of Object.values(T)) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const tex of Object.values(entry)) {
+      if (tex && tex.isTexture) tex.needsUpdate = true;
+    }
+  }
 }

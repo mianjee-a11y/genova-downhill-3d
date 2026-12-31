@@ -2,14 +2,55 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>GENOVA DOWNHILL — Porto 27 | Photorealistic 3D MTB Racing</title>
   <meta name="description" content="Studio-grade 3D first-person urban downhill mountain bike racing through the cobblestone alleys, overlooks, stairs, and festival crowds of Genova." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230d121a'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23e5b822' font-family='sans-serif' font-weight='900' font-size='34'%3E27%3C/text%3E%3C/svg%3E" />
 </head>
 <body>
   <div id="game-wrap">
-    <canvas id="gl-canvas"></canvas>
+    <canvas id="gl-canvas" aria-label="Genova Downhill 3D race view"></canvas>
+
+    <!-- Loading Screen -->
+    <div id="loading-screen" aria-live="polite">
+      <div class="status-card loading-card">
+        <div class="status-kicker">PORTO 27 // URBAN DH</div>
+        <h1 class="status-title">GENOVA DOWNHILL</h1>
+        <p class="status-sub" id="loading-status">Checking WebGL2 graphics…</p>
+        <div class="loading-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="loading-progress-role">
+          <div class="loading-bar-fill" id="loading-bar-fill"></div>
+        </div>
+        <div class="loading-meta">
+          <span>1,500 M COURSE</span>
+          <span id="loading-pct">0%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- WebGL2 Unsupported / Init Failure Fallback -->
+    <div id="webgl-fallback" class="status-overlay" hidden>
+      <div class="status-card error-card">
+        <div class="status-kicker error-kicker">GRAPHICS COMPATIBILITY</div>
+        <h1 class="status-title">WebGL2 Graphics Unavailable</h1>
+        <p class="status-sub" id="webgl-error-reason">This device or browser could not initialize WebGL2 rendering.</p>
+        <ul class="status-list">
+          <li>Enable hardware acceleration in your browser settings.</li>
+          <li>Update your browser and GPU drivers to the latest version.</li>
+          <li>Try Chrome, Edge, Firefox, or Safari 15+ on a WebGL2-capable device.</li>
+        </ul>
+        <button type="button" id="btn-webgl-retry" class="btn-go">↺ Retry Initialization</button>
+      </div>
+    </div>
+
+    <!-- WebGL Context Lost Overlay -->
+    <div id="context-lost-overlay" class="status-overlay" hidden>
+      <div class="status-card warn-card">
+        <div class="status-kicker">DISPLAY INTERRUPTED</div>
+        <h1 class="status-title">Graphics Context Interrupted</h1>
+        <p class="status-sub" id="context-lost-msg">Recovering graphics context… Your run is safely paused.</p>
+        <button type="button" id="btn-context-reload" class="btn-ghost">↺ Reload Page</button>
+      </div>
+    </div>
 
     <!-- Broadcast Motorsport Telemetry HUD -->
     <div id="hud">
@@ -44,21 +85,20 @@
 
         <div class="hud-right">
           <div class="btn-row">
-            <button id="btn-theme" class="hud-btn" title="Cycle Lighting">☀ Noon</button>
-            <button id="btn-quality" class="hud-btn" title="Toggle Quality">Ultra FX</button>
-            <button id="btn-sfx" class="hud-btn" title="Toggle SFX">🔊 SFX</button>
-            <button id="btn-music" class="hud-btn" title="Toggle Beat">🎵 Off</button>
-            <button id="btn-pad" class="hud-btn" title="Touch Controls">Pad</button>
-            <button id="btn-retry-top" class="hud-btn accent" title="Restart Run (R)">↺ Retry</button>
+            <button type="button" id="btn-pause" class="hud-btn" aria-label="Pause race (P)" title="Pause (P / Esc)"><span aria-hidden="true">⏸</span><span class="btn-lbl"> Pause</span></button>
+            <button type="button" id="btn-settings" class="hud-btn" aria-label="Open settings" title="Settings"><span aria-hidden="true">⚙</span><span class="btn-lbl"> Settings</span></button>
+            <button type="button" id="btn-fullscreen" class="hud-btn" aria-label="Toggle fullscreen" title="Fullscreen"><span aria-hidden="true">⛶</span><span class="btn-lbl"> Full</span></button>
+            <button type="button" id="btn-retry-top" class="hud-btn accent" aria-label="Restart run (R)" title="Restart Run (R)"><span aria-hidden="true">↺</span><span class="btn-lbl"> Retry</span></button>
           </div>
           <div class="pb-row">
             <span>BEST <strong id="hud-pb">--:--.--</strong></span>
           </div>
           <div class="key-strip">
-            <span><kbd>W</kbd> Pedal</span>
             <span><kbd>A</kbd><kbd>D</kbd> Steer</span>
+            <span><kbd>Space</kbd> Jump</span>
+            <span><kbd>W</kbd> Pedal</span>
             <span><kbd>S</kbd> Brake</span>
-            <span><kbd>Space</kbd> Hop</span>
+            <span><kbd>P</kbd> Pause</span>
             <span><kbd>R</kbd> Retry</span>
           </div>
         </div>
@@ -66,7 +106,7 @@
     </div>
 
     <!-- Subtle Sector / Big Air Callout -->
-    <div id="callout">
+    <div id="callout" aria-live="polite">
       <div class="callout-title" id="callout-title">VICOLI ALLEY</div>
       <div class="callout-sub" id="callout-sub">SECTOR 2</div>
     </div>
@@ -74,10 +114,10 @@
     <!-- Minimal Sleek Launch Prompt (does NOT block tunnel opening or bike cockpit) -->
     <div id="launch-bar">
       <div class="launch-info">
-        <div class="launch-kicker">GENOVA URBAN DH  •  PORTO 27</div>
-        <h1 class="launch-head">HOLD <kbd>W</kbd> TO DROP IN</h1>
+        <div class="launch-kicker" id="launch-kicker">GENOVA URBAN DH • AUTO-PEDAL ON</div>
+        <h2 class="launch-head" id="launch-head">DROP IN — <kbd>W</kbd> / <kbd>SPACE</kbd> OR TAP LAUNCH</h2>
       </div>
-      <button id="btn-launch" class="btn-go">▶ LAUNCH</button>
+      <button type="button" id="btn-launch" class="btn-go">▶ LAUNCH</button>
     </div>
 
     <!-- Wipeout / Finish Broadcast Overlay -->
@@ -110,8 +150,9 @@
           </div>
 
           <div class="modal-btns">
-            <button id="btn-modal-retry" class="btn-go">↺ RETRY RUN (R)</button>
-            <button id="btn-modal-theme" class="btn-ghost">Switch Lighting</button>
+            <button type="button" id="btn-modal-retry" class="btn-go">↺ RETRY RUN (R)</button>
+            <button type="button" id="btn-modal-theme" class="btn-ghost">Switch Lighting</button>
+            <button type="button" id="btn-modal-settings" class="btn-ghost">⚙ Settings</button>
           </div>
         </div>
 
@@ -125,18 +166,127 @@
       </div>
     </div>
 
-    <!-- Mobile Touch Pad -->
-    <div id="touch-controls">
-      <div class="t-grp">
-        <button class="t-btn" id="t-left">◀</button>
-        <button class="t-btn" id="t-right">▶</button>
+    <!-- Redesigned Mobile Touch Controls -->
+    <div id="touch-controls" aria-label="Touch racing controls">
+      <div class="t-side t-side-left">
+        <button type="button" class="t-btn brk t-opt hidden" id="t-brake" aria-label="Brake">BRK</button>
+        <button type="button" class="t-btn t-steer" id="t-left" aria-label="Steer Left">◀</button>
       </div>
-      <div class="t-grp">
-        <button class="t-btn brk" id="t-brake">BRK</button>
-        <button class="t-btn jmp" id="t-jump">HOP</button>
-        <button class="t-btn go" id="t-pedal">GO</button>
+      <div class="t-side t-side-right">
+        <div class="t-right-aux">
+          <button type="button" class="t-btn go t-opt hidden" id="t-pedal" aria-label="Pedal">PEDAL</button>
+        </div>
+        <div class="t-right-main">
+          <button type="button" class="t-btn jmp" id="t-jump" aria-label="Jump">JUMP</button>
+          <button type="button" class="t-btn t-steer" id="t-right" aria-label="Steer Right">▶</button>
+        </div>
       </div>
     </div>
+
+    <!-- Native Pause Dialog -->
+    <dialog id="pause-dialog" class="game-dialog" aria-labelledby="pause-title">
+      <div class="dialog-panel pause-panel">
+        <div class="status-kicker">PORTO 27 // RACE CONTROL</div>
+        <h1 id="pause-title" class="dialog-title">RACE PAUSED</h1>
+        <p class="dialog-sub" id="pause-reason">Ready when you are.</p>
+        <div class="pause-actions">
+          <button type="button" id="btn-pause-resume" class="btn-go" autofocus>▶ RESUME</button>
+          <button type="button" id="btn-pause-restart" class="btn-ghost">↺ RESTART RUN</button>
+          <button type="button" id="btn-pause-settings" class="btn-ghost">⚙ SETTINGS</button>
+          <button type="button" id="btn-pause-fullscreen" class="btn-ghost">⛶ FULLSCREEN</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Native Settings Dialog -->
+    <dialog id="settings-dialog" class="game-dialog" closedby="any" aria-labelledby="settings-title">
+      <div class="dialog-panel settings-panel">
+        <div class="dialog-head">
+          <div>
+            <div class="status-kicker">PORTO 27 // SYSTEM</div>
+            <h1 id="settings-title" class="dialog-title">SETTINGS</h1>
+          </div>
+          <button type="button" id="btn-settings-close" class="icon-close-btn" aria-label="Close Settings">✕</button>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-label">Graphics Preset</div>
+          <div class="seg-group" id="preset-group" role="group" aria-label="Graphics Preset">
+            <button type="button" class="seg-btn" data-preset="auto">Auto</button>
+            <button type="button" class="seg-btn" data-preset="low">Low</button>
+            <button type="button" class="seg-btn" data-preset="medium">Medium</button>
+            <button type="button" class="seg-btn" data-preset="high">High</button>
+            <button type="button" class="seg-btn" data-preset="ultra">Ultra</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-label">Shadows</div>
+          <div class="seg-group" id="shadow-group" role="group" aria-label="Shadow Quality">
+            <button type="button" class="seg-btn" data-shadow="off">Off</button>
+            <button type="button" class="seg-btn" data-shadow="low">Low</button>
+            <button type="button" class="seg-btn" data-shadow="medium">Medium</button>
+            <button type="button" class="seg-btn" data-shadow="high">High</button>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <label class="toggle-row" for="set-motion-blur">
+            <span>Motion Blur</span>
+            <input type="checkbox" id="set-motion-blur" />
+          </label>
+          <label class="toggle-row" for="set-dyn-res">
+            <span>Dynamic Resolution</span>
+            <input type="checkbox" id="set-dyn-res" />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-label">Lighting Theme</div>
+          <div class="seg-group" id="theme-group" role="group" aria-label="Lighting Theme">
+            <button type="button" class="seg-btn" data-theme="day">Noon</button>
+            <button type="button" class="seg-btn" data-theme="sunset">Sunset</button>
+            <button type="button" class="seg-btn" data-theme="overcast">Coastal</button>
+          </div>
+        </div>
+
+        <div class="perf-strip" id="perf-readout" aria-live="off">FPS -- · Scale --% · Preset --</div>
+
+        <div class="settings-section">
+          <div class="section-label">Controls</div>
+          <div class="settings-grid">
+            <label class="toggle-row" for="set-auto-pedal">
+              <span>Auto-Pedal</span>
+              <input type="checkbox" id="set-auto-pedal" />
+            </label>
+            <label class="toggle-row" for="set-touch-brake">
+              <span>Touch Brake Button</span>
+              <input type="checkbox" id="set-touch-brake" />
+            </label>
+          </div>
+          <div class="section-sub-label">Touch Controls</div>
+          <div class="seg-group" id="touch-group" role="group" aria-label="Touch Controls Mode">
+            <button type="button" class="seg-btn" data-touch="auto">Auto</button>
+            <button type="button" class="seg-btn" data-touch="on">On</button>
+            <button type="button" class="seg-btn" data-touch="off">Off</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-label">Audio</div>
+          <div class="settings-grid">
+            <label class="toggle-row" for="set-sfx">
+              <span>SFX</span>
+              <input type="checkbox" id="set-sfx" />
+            </label>
+            <label class="toggle-row" for="set-music">
+              <span>Racing Beat</span>
+              <input type="checkbox" id="set-music" />
+            </label>
+          </div>
+        </div>
+      </div>
+    </dialog>
   </div>
 
   <script type="module" src="/src/main.js"></script>
