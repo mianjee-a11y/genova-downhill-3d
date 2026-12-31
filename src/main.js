@@ -1907,6 +1907,52 @@ if (import.meta.env.DEV) {
       else if (partial.shadows !== undefined && world && renderer) world.setShadowQuality(getEffectiveShadows(), renderer);
       if (partial.theme) applyTheme(partial.theme);
       syncSettingsUI();
+    },
+    getBikeStats: () => {
+      if (!bikeRig) return null;
+      let meshes = 0;
+      let instancedMeshes = 0;
+      let triangles = 0;
+      const materials = new Set();
+      bikeRig.scene.traverse((obj) => {
+        if (!obj.isMesh) return;
+        meshes += 1;
+        if (obj.material) {
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => materials.add(m));
+          else materials.add(obj.material);
+        }
+        const geo = obj.geometry;
+        if (!geo) return;
+        const triCount = geo.index
+          ? geo.index.count / 3
+          : (geo.attributes.position ? geo.attributes.position.count / 3 : 0);
+        if (obj.isInstancedMesh) {
+          instancedMeshes += 1;
+          triangles += triCount * obj.count;
+        } else {
+          triangles += triCount;
+        }
+      });
+      return {
+        meshes,
+        instancedMeshes,
+        drawCalls: meshes,
+        uniqueMaterials: materials.size,
+        triangles: Math.round(triangles),
+        wheelRot: state.wheelRot,
+        forkComp: state.forkComp,
+        textures: textures ? Object.keys(textures).length : 0
+      };
+    },
+    setBikeCameraOffset: (x = 0, y = 0, z = 0, lookAtY = -0.35, lookAtZ = -0.57) => {
+      if (!bikeRig) return;
+      bikeRig.camera.position.set(x, y, z);
+      if (x === 0 && y === 0 && z === 0) {
+        bikeRig.camera.rotation.set(0, 0, 0);
+      } else {
+        bikeRig.camera.lookAt(0, lookAtY, lookAtZ);
+      }
+      bikeRig.camera.updateMatrixWorld();
     }
   };
 }

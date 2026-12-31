@@ -147,6 +147,9 @@ function createTextureBuilders(maxAniso = 8) {
     jersey: 'Rider jersey weave',
     carbon: 'Carbon weave cockpit',
     tire: 'Downhill tire tread',
+    grip: 'Textured lock-on grips',
+    glove: 'Armored MTB gloves',
+    rotor: 'Drilled disc rotor',
     finish: 'Finish gantry banner',
     telemetryScreen: 'Launch telemetry display',
     bin: 'Course hazard bins'
@@ -951,92 +954,351 @@ function createTextureBuilders(maxAniso = 8) {
     };
   });
 
-  // 17. Rider Off-White Downhill Jersey + UCI Rainbow Cuff Stripes
+  // 17. Rider Breathable DH Jersey Sleeve + Outer Abrasion Panel + Cuff Stripes (UV v=0 is wrist, v=1 is elbow)
   register('jersey', LABELS.jersey || 'jersey', () => {
     const S = 256;
     const h = new Float32Array(S * S);
+    const rgh = new Float32Array(S * S);
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#e8eaee';
+    const n = makeNoise2D(16, 677);
+
+    // Matte technical off-white fabric base
+    ctx.fillStyle = '#d4d8df';
     ctx.fillRect(0, 0, S, S);
 
-    // Subtle jersey weave & cloth folds
-    const n = makeNoise2D(16, 677);
+    // Subtle dark charcoal abrasion panel along outer forearm (wrapped around u ~ 0.18..0.48)
+    ctx.fillStyle = '#252a33';
+    ctx.fillRect(S * 0.18, 0, S * 0.30, S * 0.84);
+    ctx.fillStyle = '#333a47';
+    ctx.fillRect(S * 0.18, 0, S * 0.025, S * 0.84);
+    ctx.fillRect(S * 0.455, 0, S * 0.025, S * 0.84);
+
+    // Subtle stitched seams framing the abrasion panel
+    ctx.strokeStyle = 'rgba(20, 24, 30, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(S * 0.175, 0); ctx.lineTo(S * 0.175, S * 0.84);
+    ctx.moveTo(S * 0.485, 0); ctx.lineTo(S * 0.485, S * 0.84);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Horizontal UCI-inspired cuff bands near wrist (flipY=true => canvas y=0.82..0.94 => UV v=0.06..0.18)
+    const cuffY = Math.round(S * 0.82);
+    const stripes = ['#1b4f9c', '#a82224', '#16191e', '#cfa01e', '#176b37'];
+    stripes.forEach((col, i) => {
+      ctx.fillStyle = col;
+      ctx.fillRect(0, cuffY + i * 6, S, 6);
+    });
+    // Dark elastic cuff hem at wrist edge (v=0..0.06)
+    ctx.fillStyle = '#1b1f26';
+    ctx.fillRect(0, Math.round(S * 0.94), S, S);
+
     const img = ctx.getImageData(0, 0, S, S);
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        const m = n(x / S, y / S, 3, 12);
-        const weave = ((x + y) % 4 === 0) ? 0.06 : 0;
-        const fold = Math.sin(y / S * Math.PI * 6 + m * 2.4) * 0.08;
-        h[y * S + x] = clamp(0.5 + weave + fold * 2.5, 0, 1);
-        const sh = clamp(0.92 + fold - (1 - m) * 0.08, 0.75, 1.0);
-        const idx = (y * S + x) * 4;
-        img.data[idx] = Math.round(img.data[idx] * sh);
-        img.data[idx + 1] = Math.round(img.data[idx + 1] * sh);
-        img.data[idx + 2] = Math.round(img.data[idx + 2] * sh);
+        const u = x / S, v = y / S;
+        const m = n(u, v, 3, 12);
+        const micro = ((x % 4 === 0) ? 0.045 : 0) + ((y % 4 === 0) ? 0.045 : 0);
+        const ripstop = ((x % 16 === 0) || (y % 16 === 0)) ? 0.06 : 0;
+        const fold = Math.sin(v * Math.PI * 5 + m * 2.2) * 0.065 + Math.cos(u * Math.PI * 4 + v * 6.0) * 0.025;
+        const cuffRib = (y >= Math.round(S * 0.94)) ? Math.sin(x * 0.8) * 0.14 : 0;
+        const i = y * S + x;
+        h[i] = clamp(0.5 + micro + ripstop + fold * 2.4 + cuffRib, 0, 1);
+        rgh[i] = clamp(0.86 + (m - 0.5) * 0.10 + (y >= cuffY ? 0.04 : 0), 0.78, 0.98);
+        const shade = clamp(0.94 + fold - (1 - m) * 0.09 + (ripstop ? -0.04 : 0), 0.72, 1.04);
+        const idx = i * 4;
+        img.data[idx] = Math.round(clamp(img.data[idx] * shade, 0, 255));
+        img.data[idx + 1] = Math.round(clamp(img.data[idx + 1] * shade, 0, 255));
+        img.data[idx + 2] = Math.round(clamp(img.data[idx + 2] * shade, 0, 255));
       }
     }
     ctx.putImageData(img, 0, 0);
-
-    // Iconic UCI World Champion Rainbow Cuff Bands near wrist (V ~ 0.14..0.38)
-    const stripes = ['#1c5dc9', '#cf2727', '#17191d', '#eab308', '#15803d'];
-    stripes.forEach((col, i) => {
-      ctx.fillStyle = col;
-      ctx.fillRect(0, S * 0.14 + i * 13, S, 13);
-    });
-    return {
-      map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso }),
-      normalMap: wrapTex(heightToNormalCanvas(h, S, 1.8), { repeat: false, maxAniso: aniso })
-    };
+    const map = wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso });
+    const normalMap = wrapTex(heightToNormalCanvas(h, S, 1.9), { repeat: false, maxAniso: aniso });
+    const roughnessMap = wrapTex(roughToCanvas(rgh, S), { repeat: false, maxAniso: aniso });
+    map.wrapS = THREE.RepeatWrapping;
+    normalMap.wrapS = THREE.RepeatWrapping;
+    roughnessMap.wrapS = THREE.RepeatWrapping;
+    return { map, normalMap, roughnessMap };
   });
 
-  // 18. Carbon Twill Weave (Handlebars, Crown, Mudguard)
+  // 18. Diagonal 2x2 Carbon Twill Weave (Handlebars, Spacer, Mudguard)
   register('carbon', LABELS.carbon || 'carbon', () => {
-    const S = 128;
+    const S = 256;
     const h = new Float32Array(S * S);
+    const rgh = new Float32Array(S * S);
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
     const img = ctx.createImageData(S, S);
+    const cell = 8;
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
-        const twill = ((Math.floor(x / 4) + Math.floor(y / 4)) % 2) === 0;
-        const sh = twill ? 0.19 : 0.11;
+        const cx = Math.floor(x / cell);
+        const cy = Math.floor(y / cell);
+        const lx = (x % cell) / cell;
+        const ly = (y % cell) / cell;
+        const phase = (cx + cy) % 4;
+        const isWarp = phase < 2;
+        // Directional strand crown shading inside each tow bundle
+        const crown = isWarp ? Math.sin(ly * Math.PI) : Math.sin(lx * Math.PI);
+        const strand = isWarp
+          ? (0.045 * Math.sin(lx * Math.PI * 6))
+          : (0.045 * Math.sin(ly * Math.PI * 6));
+        const base = isWarp ? 0.145 : 0.088;
+        const sh = clamp(base + crown * (isWarp ? 0.068 : 0.042) + strand * 0.25, 0.04, 0.30);
         const i = y * S + x;
-        h[i] = twill ? 0.72 : 0.35;
+        h[i] = clamp((isWarp ? 0.62 : 0.42) + crown * 0.24 + strand, 0, 1);
+        rgh[i] = clamp((isWarp ? 0.30 : 0.40) + (1 - crown) * 0.06, 0.26, 0.44);
         const idx = i * 4;
         img.data[idx] = Math.round(sh * 255);
-        img.data[idx + 1] = Math.round(sh * 1.03 * 255);
-        img.data[idx + 2] = Math.round(sh * 1.08 * 255);
+        img.data[idx + 1] = Math.round(sh * 1.04 * 255);
+        img.data[idx + 2] = Math.round(sh * 1.10 * 255);
         img.data[idx + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);
     const map = wrapTex(c, { srgb: true, maxAniso: aniso });
-    map.repeat.set(6, 2);
-    const normalMap = wrapTex(heightToNormalCanvas(h, S, 1.6), { maxAniso: aniso });
-    normalMap.repeat.set(6, 2);
-    return { map, normalMap };
+    map.repeat.set(5, 2);
+    const normalMap = wrapTex(heightToNormalCanvas(h, S, 1.5), { maxAniso: aniso });
+    normalMap.repeat.set(5, 2);
+    const roughnessMap = wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso });
+    roughnessMap.repeat.set(5, 2);
+    return { map, normalMap, roughnessMap };
   });
 
-  // 19. Knobby MTB Tire Rubber Tread
+  // 19. Directional Chevron MTB Tire Rubber Tread & Siping
   register('tire', LABELS.tire || 'tire', () => {
     const S = 256;
     const h = new Float32Array(S * S);
+    const rgh = new Float32Array(S * S);
     const c = makeCanvas(S);
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#181a1e';
+    const n = makeNoise2D(16, 409);
+
+    ctx.fillStyle = '#17191d';
     ctx.fillRect(0, 0, S, S);
-    ctx.fillStyle = '#262930';
-    for (let y = 0; y < S; y += 24) {
-      ctx.fillRect(14, y + 3, 44, 15);
-      ctx.fillRect(S - 58, y + 3, 44, 15);
-      ctx.fillRect(S * 0.5 - 22, y + 11, 44, 11);
+
+    // Subtle dusty vulcanized directional chevron lugs + siping slits (exact 32px tile pitch)
+    for (let y = 0; y < S; y += 32) {
+      ctx.fillStyle = '#23272e';
+      // Center ramped chevron pair
+      ctx.beginPath();
+      ctx.moveTo(S * 0.50, y + 3);
+      ctx.lineTo(S * 0.36, y + 13);
+      ctx.lineTo(S * 0.36, y + 23);
+      ctx.lineTo(S * 0.50, y + 14);
+      ctx.lineTo(S * 0.64, y + 23);
+      ctx.lineTo(S * 0.64, y + 13);
+      ctx.closePath();
+      ctx.fill();
+
+      // Side transition blocks
+      ctx.fillRect(18, y + 5, 34, 18);
+      ctx.fillRect(S - 52, y + 5, 34, 18);
+      // Siping grooves
+      ctx.fillStyle = '#121417';
+      ctx.fillRect(24, y + 13, 22, 2);
+      ctx.fillRect(S - 46, y + 13, 22, 2);
     }
+
     const img = ctx.getImageData(0, 0, S, S);
-    for (let i = 0; i < S * S; i++) h[i] = img.data[i * 4] > 28 ? 0.9 : 0.2;
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const u = x / S, v = y / S;
+        const m = n(u, v, 3, 16);
+        const i = y * S + x;
+        const idx = i * 4;
+        const lum = img.data[idx] / 255;
+        const isLug = lum > 0.12;
+        const edgeDist = Math.abs(u - 0.5) * 2; // 0 center, 1 sidewall
+        h[i] = clamp((isLug ? 0.85 : 0.20) + (m - 0.5) * 0.10, 0, 1);
+        // Sidewall slightly smoother (0.72), dusty tread rougher (0.90)
+        rgh[i] = clamp(0.72 + (1 - edgeDist) * 0.16 + (isLug ? 0.04 : -0.02) + (m - 0.5) * 0.06, 0.70, 0.94);
+        const dust = (1 - edgeDist * 0.4) * m * 12;
+        img.data[idx] = Math.round(clamp(img.data[idx] + dust, 0, 255));
+        img.data[idx + 1] = Math.round(clamp(img.data[idx + 1] + dust * 0.96, 0, 255));
+        img.data[idx + 2] = Math.round(clamp(img.data[idx + 2] + dust * 0.88, 0, 255));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
     return {
       map: wrapTex(c, { srgb: true, maxAniso: aniso }),
-      normalMap: wrapTex(heightToNormalCanvas(h, S, 2.8), { maxAniso: aniso })
+      normalMap: wrapTex(heightToNormalCanvas(h, S, 2.6), { maxAniso: aniso }),
+      roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
+    };
+  });
+
+  // 19b. Ribbed Mushroom + Diamond Micro-Knurl Lock-On MTB Grip Rubber
+  register('grip', LABELS.grip || 'grip', () => {
+    const S = 256;
+    const h = new Float32Array(S * S);
+    const rgh = new Float32Array(S * S);
+    const c = makeCanvas(S);
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(S, S);
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        // Half-mushroom ribs along grip length (y), diamond knurl on palm side (u > 0.5)
+        const rib = Math.pow(Math.max(0, Math.sin((y / S) * Math.PI * 36)), 0.55);
+        const knurlA = Math.sin(((x + y) / S) * Math.PI * 44);
+        const knurlB = Math.sin(((x - y) / S) * Math.PI * 44);
+        const knurl = (knurlA * knurlB) * 0.5 + 0.5;
+        const microMask = (x / S > 0.5) ? 0.55 : 0.25;
+        const val = clamp(rib * (1 - microMask) + knurl * microMask, 0, 1);
+        const col = lerp(0x18 / 255, 0x2a / 255, val);
+        const i = y * S + x;
+        h[i] = val;
+        rgh[i] = clamp(0.84 + (1 - val) * 0.11, 0.84, 0.95);
+        const idx = i * 4;
+        img.data[idx] = Math.round(col * 255);
+        img.data[idx + 1] = Math.round(col * 1.02 * 255);
+        img.data[idx + 2] = Math.round(col * 1.06 * 255);
+        img.data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return {
+      map: wrapTex(c, { srgb: true, maxAniso: aniso }),
+      normalMap: wrapTex(heightToNormalCanvas(h, S, 3.2), { maxAniso: aniso }),
+      roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
+    };
+  });
+
+  // 19c. Tactical Armored MTB Glove Textile (Micro-Ripstop + Suede + Stitched Seams)
+  register('glove', LABELS.glove || 'glove', () => {
+    const S = 256;
+    const h = new Float32Array(S * S);
+    const rgh = new Float32Array(S * S);
+    const c = makeCanvas(S);
+    const ctx = c.getContext('2d');
+    const n = makeNoise2D(16, 911);
+
+    ctx.fillStyle = '#1f242d';
+    ctx.fillRect(0, 0, S, S);
+    // Subtle reinforcement patches & seam bands
+    ctx.fillStyle = '#292f3a';
+    ctx.fillRect(0, S * 0.20, S, S * 0.28);
+    ctx.strokeStyle = 'rgba(14, 17, 22, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, S * 0.20); ctx.lineTo(S, S * 0.20);
+    ctx.moveTo(0, S * 0.48); ctx.lineTo(S, S * 0.48);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(110, 118, 132, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, S * 0.22); ctx.lineTo(S, S * 0.22);
+    ctx.moveTo(0, S * 0.46); ctx.lineTo(S, S * 0.46);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const img = ctx.getImageData(0, 0, S, S);
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const m = n(x / S, y / S, 3, 18);
+        const weave = ((x % 4 < 2) ^ (y % 4 < 2)) ? 0.14 : -0.06;
+        const seam = (Math.abs(y - S * 0.20) < 3 || Math.abs(y - S * 0.48) < 3) ? -0.25 : 0;
+        const i = y * S + x;
+        h[i] = clamp(0.5 + weave + seam + (m - 0.5) * 0.18, 0, 1);
+        rgh[i] = clamp(0.76 + (y > S * 0.20 && y < S * 0.48 ? 0.12 : 0.04) + (m - 0.5) * 0.08, 0.74, 0.92);
+        const shade = clamp(0.95 + weave * 0.35 + (m - 0.5) * 0.12, 0.78, 1.12);
+        const idx = i * 4;
+        img.data[idx] = Math.round(clamp(img.data[idx] * shade, 0, 255));
+        img.data[idx + 1] = Math.round(clamp(img.data[idx + 1] * shade, 0, 255));
+        img.data[idx + 2] = Math.round(clamp(img.data[idx + 2] * shade, 0, 255));
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return {
+      map: wrapTex(c, { srgb: true, maxAniso: aniso }),
+      normalMap: wrapTex(heightToNormalCanvas(h, S, 2.2), { maxAniso: aniso }),
+      roughnessMap: wrapTex(roughToCanvas(rgh, S), { maxAniso: aniso })
+    };
+  });
+
+  // 19d. 203mm Downhill Drilled Stainless Disc Rotor (alpha cutout)
+  register('rotor', LABELS.rotor || 'rotor', () => {
+    const S = 256;
+    const c = makeCanvas(S);
+    const ctx = c.getContext('2d');
+    const cx = S * 0.5, cy = S * 0.5;
+    ctx.clearRect(0, 0, S, S);
+
+    // Scalloped outer steel braking ring
+    ctx.beginPath();
+    const teeth = 24;
+    for (let i = 0; i <= 180; i++) {
+      const a = (i / 180) * Math.PI * 2;
+      const r = 116 + Math.sin(a * teeth) * 5;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    const g = ctx.createRadialGradient(cx, cy, 52, cx, cy, 122);
+    g.addColorStop(0, '#9fa6b0');
+    g.addColorStop(0.5, '#d1d6dd');
+    g.addColorStop(0.85, '#b6bdc7');
+    g.addColorStop(1, '#dce0e6');
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    // Concentric brushed machining grooves on braking track
+    ctx.strokeStyle = 'rgba(70, 76, 86, 0.22)';
+    ctx.lineWidth = 1;
+    for (let r = 82; r <= 114; r += 3) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Cut out spider windows + center bore + 6-bolt mount + drilled cooling vents
+    ctx.globalCompositeOperation = 'destination-out';
+    // 6 inner spider cutout windows
+    for (let i = 0; i < 6; i++) {
+      const a0 = (i / 6) * Math.PI * 2 + 0.16;
+      const a1 = ((i + 1) / 6) * Math.PI * 2 - 0.16;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 78, a0, a1);
+      ctx.arc(cx, cy, 38, a1, a0, true);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Center axle bore
+    ctx.beginPath();
+    ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+    ctx.fill();
+    // 6 bolt holes
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * 28, cy + Math.sin(a) * 28, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Cooling slots / drilled holes around braking track
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * 96, cy + Math.sin(a) * 96, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a + 0.13) * 107, cy + Math.sin(a + 0.13) * 107, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Dark anodized inner spider ring painted back over hub region
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 76, 0, Math.PI * 2);
+    ctx.fillStyle = '#21252d';
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+
+    return {
+      map: wrapTex(c, { srgb: true, repeat: false, maxAniso: aniso })
     };
   });
 
