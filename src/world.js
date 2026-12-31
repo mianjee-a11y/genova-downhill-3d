@@ -1057,6 +1057,7 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
   function setShadowQuality(level, activeRenderer) {
     if (!activeRenderer) return;
     const prevEnabled = activeRenderer.shadowMap.enabled;
+    const prevType = activeRenderer.shadowMap.type;
     const maxTex = activeRenderer.capabilities.maxTextureSize || 2048;
 
     if (level === 'off') {
@@ -1077,7 +1078,7 @@ export function buildWorldScene(renderer, T, initialThemeKey = 'day') {
       }
     }
 
-    if (prevEnabled !== activeRenderer.shadowMap.enabled) {
+    if (prevEnabled !== activeRenderer.shadowMap.enabled || prevType !== activeRenderer.shadowMap.type) {
       scene.traverse((obj) => {
         if (!obj.isMesh || !obj.material) return;
         if (Array.isArray(obj.material)) {

@@ -987,7 +987,10 @@ export function createBikeRig(T, initialEnv) {
     }
 
     const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
-    const grounded = state.mode === 'racing' && state.h < 0.06;
+    const isGrounded = state.grounded !== undefined
+      ? Boolean(state.grounded)
+      : (state.h - (state.groundH || 0)) < 0.06;
+    const grounded = state.mode === 'racing' && isGrounded;
     const pedaling = (effectivePedal && grounded) ? 1 : 0;
 
     // Smooth brake lever squeeze + front-fork dive under braking

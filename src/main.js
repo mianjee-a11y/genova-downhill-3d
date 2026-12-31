@@ -27,7 +27,7 @@ const DIFFICULTIES = {
     gravMult: 1.0,
     pedalAccel: 10.6,
     centrifugalMult: 1.0,
-    airCentrifugalMult: 0.28,
+    airCentrifugalMult: 0.22,
     airGrip: 0.56,
     jumpVel: 6.55,
     jumpBuffer: 0.14,
@@ -36,6 +36,7 @@ const DIFFICULTIES = {
     wallSlamSpeed: 12.5,
     wallGrindMult: 1.0,
     binWipeoutSpeed: 9.0,
+    boostDeltas: [0.9, 2.3, 3.5],
     pbKey: 'genova_aaa_pb',
     rivals: [
       { name: 'Marco R.', time: 61.80 },
@@ -51,7 +52,7 @@ const DIFFICULTIES = {
     gravMult: 1.12,
     pedalAccel: 11.4,
     centrifugalMult: 1.15,
-    airCentrifugalMult: 0.30,
+    airCentrifugalMult: 0.24,
     airGrip: 0.52,
     jumpVel: 6.45,
     jumpBuffer: 0.11,
@@ -60,6 +61,7 @@ const DIFFICULTIES = {
     wallSlamSpeed: 11.4,
     wallGrindMult: 1.35,
     binWipeoutSpeed: 7.5,
+    boostDeltas: [0.7, 1.5, 2.5],
     pbKey: 'genova_aaa_pb_hard',
     rivals: [
       { name: 'Marco R.', time: 57.50 },
@@ -257,6 +259,7 @@ let audio = null;
 let booted = false;
 let contextLost = false;
 let wasPausedByContext = false;
+let pauseReturnReason = 'manual';
 let virtualTimeMode = false;
 let wipeoutModalTimer = null;
 
@@ -283,6 +286,8 @@ const state = {
   s: START_S,
   d: 0.0,
   h: 0.0,
+  groundH: 0.0,
+  grounded: true,
   speed: 0.0,
   latVel: 0.0,
   vertVel: 0.0,
@@ -319,6 +324,7 @@ const prevPose = {
   s: START_S,
   d: 0.0,
   h: 0.0,
+  groundH: 0.0,
   bank: 0.0,
   steer: 0.0,
   forkComp: 0.0,
@@ -332,6 +338,7 @@ function snapshotPose() {
   prevPose.s = state.s;
   prevPose.d = state.d;
   prevPose.h = state.h;
+  prevPose.groundH = state.groundH;
   prevPose.bank = state.bank;
   prevPose.steer = state.steer;
   prevPose.forkComp = state.forkComp;
@@ -341,6 +348,7 @@ function snapshotPose() {
   prevPose.wipeoutDrop = state.wipeoutDrop;
 }
 
+const kbKeys = { left: false, right: false, up: false, down: false, jumpHeld: false };
 const keys = { left: false, right: false, up: false, down: false, jumpHeld: false };
 const activeTouchPointers = {
   left: new Set(),
@@ -349,6 +357,14 @@ const activeTouchPointers = {
   down: new Set(),
   jump: new Set()
 };
+
+function syncKeysFromSources() {
+  keys.left = kbKeys.left || activeTouchPointers.left.size > 0;
+  keys.right = kbKeys.right || activeTouchPointers.right.size > 0;
+  keys.up = kbKeys.up || activeTouchPointers.up.size > 0;
+  keys.down = kbKeys.down || activeTouchPointers.down.size > 0;
+  keys.jumpHeld = kbKeys.jumpHeld;
+}
 
 // =========================================================================
 // HELPERS: LOADING, FALLBACK, FORMATTING, UI SYNC
@@ -456,14 +472,15 @@ function syncTouchControlsVisibility() {
 }
 
 function clearAllInputs() {
-  keys.left = false;
-  keys.right = false;
-  keys.up = false;
-  keys.down = false;
-  keys.jumpHeld = false;
+  kbKeys.left = false;
+  kbKeys.right = false;
+  kbKeys.up = false;
+  kbKeys.down = false;
+  kbKeys.jumpHeld = false;
   for (const key of Object.keys(activeTouchPointers)) {
     activeTouchPointers[key].clear();
   }
+  syncKeysFromSources();
   document.querySelectorAll('.t-btn.pressed').forEach((btn) => btn.classList.remove('pressed'));
 }
 
@@ -679,15 +696,18 @@ function resetRun(autoStart = false) {
     clearTimeout(wipeoutModalTimer);
     wipeoutModalTimer = null;
   }
+  state.paused = false;
+  state.pauseReason = '';
+  pauseReturnReason = 'manual';
   if (dlgPause.open) dlgPause.close();
   if (dlgSettings.open) dlgSettings.close();
 
   state.mode = autoStart ? 'racing' : 'ready';
-  state.paused = false;
-  state.pauseReason = '';
   state.s = START_S;
   state.d = 0.0;
   state.h = 0.0;
+  state.groundH = 0.0;
+  state.grounded = true;
   state.speed = autoStart ? 7.8 : 0.0;
   state.latVel = 0.0;
   state.vertVel = 0.0;
@@ -748,8 +768,16 @@ function resetRun(autoStart = false) {
   }
 }
 
+function blurFocusedUiButton() {
+  const el = document.activeElement;
+  if (el && typeof el.blur === 'function' && (elHud.contains(el) || elLaunchBar.contains(el))) {
+    el.blur();
+  }
+}
+
 function startRace() {
   if (!booted || state.mode !== 'ready' || contextLost) return;
+  blurFocusedUiButton();
   if (audio) {
     audio.init();
     audio.setPaused(false);
@@ -792,8 +820,10 @@ function pauseGame(reason = 'manual') {
 
 function resumeGame() {
   if (contextLost) return;
+  blurFocusedUiButton();
   state.paused = false;
   state.pauseReason = '';
+  pauseReturnReason = 'manual';
   wasPausedByContext = false;
   lastNow = performance.now();
   accumulator = 0;
@@ -806,8 +836,12 @@ function resumeGame() {
 function openSettings() {
   syncSettingsUI();
   if (state.mode === 'racing' && !state.paused) {
+    pauseReturnReason = 'manual';
     pauseGame('settings');
   } else if (state.mode === 'racing' && state.paused) {
+    if (state.pauseReason && state.pauseReason !== 'settings') {
+      pauseReturnReason = state.pauseReason;
+    }
     state.pauseReason = 'settings';
     clearAllInputs();
   } else {
@@ -963,9 +997,16 @@ if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElemen
   }
 }
 
+dlgPause.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (state.paused && state.pauseReason !== 'settings' && !dlgSettings.open && !contextLost) {
+    resumeGame();
+  }
+});
+
 dlgPause.addEventListener('close', () => {
   dlgPause.returnValue = '';
-  // If closed via Esc without opening settings and context is fine, resume cleanly
+  // If closed via Esc/API without opening settings and context is fine, resume cleanly
   if (state.paused && state.pauseReason !== 'settings' && !dlgSettings.open && !contextLost) {
     resumeGame();
   }
@@ -974,7 +1015,12 @@ dlgPause.addEventListener('close', () => {
 dlgSettings.addEventListener('close', () => {
   dlgSettings.returnValue = '';
   if (state.mode === 'racing' && state.paused && state.pauseReason === 'settings' && !contextLost) {
-    elPauseReason.textContent = `${ZONES[state.zoneId].name} · ${fmtTime(state.time)}`;
+    state.pauseReason = pauseReturnReason || 'manual';
+    elPauseReason.textContent = state.pauseReason === 'visibility'
+      ? 'Auto-paused while tab was hidden.'
+      : state.pauseReason === 'context'
+        ? 'Graphics context interrupted — ready to resume.'
+        : `${ZONES[state.zoneId].name} · ${fmtTime(state.time)}`;
     dlgPause.showModal();
   }
 });
@@ -1007,8 +1053,15 @@ document.getElementById('btn-context-reload').addEventListener('click', () => wi
 document.querySelectorAll('#difficulty-group [data-difficulty]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const d = btn.dataset.difficulty;
-    if (!DIFF_ORDER.includes(d)) return;
+    if (!DIFF_ORDER.includes(d) || d === settings.difficulty) return;
     settings.difficulty = d;
+    if (state.mode === 'racing') {
+      // Mid-race difficulty changes invalidate competitive PB submission
+      state.isCompetitive = false;
+      if (state.boostTimer <= 0) state.boostMaxSpeed = getDiff().maxSpeed;
+    } else if (state.mode === 'ready') {
+      state.boostMaxSpeed = getDiff().maxSpeed;
+    }
     saveSettings();
     loadPB();
     renderPB();
@@ -1044,6 +1097,12 @@ chkMotionBlur.addEventListener('change', () => {
 });
 chkDynRes.addEventListener('change', () => {
   settings.dynamicRes = chkDynRes.checked;
+  if (!settings.dynamicRes && booted) {
+    resScale = QUALITY_TIERS[effectivePreset].baseScale;
+    lowFpsStreak = 0;
+    highFpsStreak = 0;
+    applyResolution(true);
+  }
   saveSettings();
   syncSettingsUI();
 });
@@ -1094,22 +1153,29 @@ window.addEventListener('keydown', (e) => {
     resetRun(true);
     return;
   }
-  if (e.code === 'Escape' && !e.repeat && state.mode === 'racing' && !state.paused && !dlgPause.open) {
-    pauseGame('manual');
+  if (e.code === 'Escape' && !e.repeat && state.mode === 'racing') {
+    e.preventDefault();
+    if (state.paused) {
+      if (!contextLost) resumeGame();
+    } else if (!dlgPause.open) {
+      pauseGame('manual');
+    }
     return;
   }
   if (dlgPause.open) return;
 
-  if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = true;
-  if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = true;
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') { kbKeys.left = true; syncKeysFromSources(); }
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') { kbKeys.right = true; syncKeysFromSources(); }
   if (e.code === 'KeyW' || e.code === 'ArrowUp') {
-    keys.up = true;
+    kbKeys.up = true;
+    syncKeysFromSources();
     if (state.mode === 'ready' && !e.repeat) startRace();
   }
-  if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = true;
+  if (e.code === 'KeyS' || e.code === 'ArrowDown') { kbKeys.down = true; syncKeysFromSources(); }
   if (e.code === 'Space') {
-    if (!e.repeat && !keys.jumpHeld) {
-      keys.jumpHeld = true;
+    if (!e.repeat && !kbKeys.jumpHeld) {
+      kbKeys.jumpHeld = true;
+      syncKeysFromSources();
       if (state.mode === 'ready') {
         startRace();
       } else {
@@ -1120,11 +1186,11 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = false;
-  if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = false;
-  if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = false;
-  if (e.code === 'KeyS' || e.code === 'ArrowDown') keys.down = false;
-  if (e.code === 'Space') keys.jumpHeld = false;
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') { kbKeys.left = false; syncKeysFromSources(); }
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') { kbKeys.right = false; syncKeysFromSources(); }
+  if (e.code === 'KeyW' || e.code === 'ArrowUp') { kbKeys.up = false; syncKeysFromSources(); }
+  if (e.code === 'KeyS' || e.code === 'ArrowDown') { kbKeys.down = false; syncKeysFromSources(); }
+  if (e.code === 'Space') { kbKeys.jumpHeld = false; syncKeysFromSources(); }
 });
 
 // Visibility / Focus Auto-Pause & Stuck-Key Safety
@@ -1149,6 +1215,7 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('blur', clearAllInputs);
 
 // Multi-Touch Pointer Bindings
+const touchSyncFns = [];
 function bindTouchPointer(id, action, isJump = false) {
   const el = document.getElementById(id);
   const pool = activeTouchPointers[action];
@@ -1156,8 +1223,9 @@ function bindTouchPointer(id, action, isJump = false) {
   const syncPressed = () => {
     const active = pool.size > 0;
     el.classList.toggle('pressed', active);
-    if (!isJump) keys[action] = active;
+    if (!isJump) syncKeysFromSources();
   };
+  touchSyncFns.push({ pool, syncPressed });
 
   const down = (ev) => {
     ev.preventDefault();
@@ -1189,6 +1257,16 @@ bindTouchPointer('t-right', 'right', false);
 bindTouchPointer('t-pedal', 'up', false);
 bindTouchPointer('t-brake', 'down', false);
 bindTouchPointer('t-jump', 'jump', true);
+
+const releaseGlobalTouchPointer = (ev) => {
+  const pid = ev.pointerId ?? 'mouse';
+  for (const entry of touchSyncFns) {
+    if (entry.pool.delete(pid)) entry.syncPressed();
+  }
+};
+window.addEventListener('pointerup', releaseGlobalTouchPointer);
+window.addEventListener('pointercancel', releaseGlobalTouchPointer);
+elTouch.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
 window.addEventListener('resize', () => applyResolution(true));
 window.addEventListener('orientationchange', () => setTimeout(() => applyResolution(true), 80));
@@ -1271,7 +1349,7 @@ function stepPhysics(dt) {
   // Steering + grip + centrifugal bend pull (damped while airborne so ramp launches stay controllable)
   const steerIn = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   state.steer = lerp(state.steer, steerIn, Math.min(1, dt * 11));
-  const airborne = state.h > 0.08;
+  const airborne = (state.h - state.groundH) > 0.08;
   const grip = airborne ? diff.airGrip : (keys.down ? 1.24 : 1.0);
   const targetLat = state.steer * (5.8 + state.speed * 0.2) * grip;
   const centMult = airborne ? diff.airCentrifugalMult : diff.centrifugalMult;
@@ -1300,15 +1378,16 @@ function stepPhysics(dt) {
     const canRideRamp = r.onRamp || p <= 0.30 || state.h >= rampH - 0.38;
 
     if (!canRideRamp) continue;
-    r.onRamp = true;
+    const nearRampDeck = state.h <= rampH + 0.25;
+    r.onRamp = state.h <= rampH + 0.35;
     groundH = Math.max(groundH, rampH);
 
     const align = clamp(1 - Math.abs(state.d - r.d) / (r.width * 0.5), 0, 1);
-    const timedLipPop = p >= 0.62 && state.jumpBufferTimer > 0;
-    const lipCross = (p >= 0.85 || (prevS < rEnd && state.s >= r.s + r.len * 0.85)) && state.h <= groundH + 0.25;
+    const timedLipPop = p >= 0.62 && state.jumpBufferTimer > 0 && nearRampDeck && !state.jumpedSinceGround;
+    const lipCross = (p >= 0.85 || (prevS < rEnd && state.s >= r.s + r.len * 0.85)) && nearRampDeck;
 
     if (!r.launched && (timedLipPop || lipCross)) {
-      const timedPop = timedLipPop || state.jumpBufferTimer > 0;
+      const timedPop = timedLipPop || (nearRampDeck && !state.jumpedSinceGround && state.jumpBufferTimer > 0);
       r.launched = true;
       r.timedPop = timedPop;
       state.jumpBufferTimer = 0;
@@ -1324,13 +1403,15 @@ function stepPhysics(dt) {
 
       const speedAdd = (1.1 + 1.5 * align) + (timedPop ? 2.1 : 0);
       state.boostTimer = Math.max(state.boostTimer, timedPop && align >= 0.65 ? 2.4 : (align >= 0.65 ? 1.6 : 0.8));
-      state.boostMaxSpeed = Math.max(state.boostMaxSpeed, timedPop && align >= 0.65 ? 28.0 : (align >= 0.65 ? 26.8 : 25.4));
+      const deltas = diff.boostDeltas || [0.9, 2.3, 3.5];
+      const boostDelta = timedPop && align >= 0.65 ? deltas[2] : (align >= 0.65 ? deltas[1] : deltas[0]);
+      state.boostMaxSpeed = Math.max(state.boostMaxSpeed, diff.maxSpeed + boostDelta);
       state.speed = Math.min(state.boostMaxSpeed, state.speed + speedAdd);
 
       if (align < 0.35) {
         state.latVel += Math.sign(state.d - r.d || 1) * 1.4;
       } else if (align >= 0.55) {
-        state.latVel *= 0.65;
+        state.latVel *= 0.55;
       }
 
       if (align >= 0.70 && timedPop) {
@@ -1390,7 +1471,7 @@ function stepPhysics(dt) {
         if (audio) audio.playLanding(clamp(imp / 9.5, 0.2, 1.0));
         if (particles && imp > 3.2) {
           const dustCnt = Math.round((imp > 6.5 ? 16 : 8) * QUALITY_TIERS[effectivePreset].particleMult);
-          if (dustCnt > 0) particles.burstDust(pt.x + pt.rx * state.d, pt.y + 0.15, pt.z + pt.rz * state.d, dustCnt);
+          if (dustCnt > 0) particles.burstDust(pt.x + pt.rx * state.d, pt.y + groundH + 0.15, pt.z + pt.rz * state.d, dustCnt);
         }
       }
       state.vertVel = 0;
@@ -1415,9 +1496,12 @@ function stepPhysics(dt) {
       state.forkComp = Math.max(state.forkComp, 0.055 * Math.abs(Math.sin(state.s * 3.8)));
     }
     if (particles && keys.down && state.speed > 10 && Math.random() < 0.25 * QUALITY_TIERS[effectivePreset].particleMult) {
-      particles.burstDust(pt.x + pt.rx * state.d, pt.y + 0.08, pt.z + pt.rz * state.d, 1);
+      particles.burstDust(pt.x + pt.rx * state.d, pt.y + groundH + 0.08, pt.z + pt.rz * state.d, 1);
     }
   }
+
+  state.groundH = groundH;
+  state.grounded = state.h <= groundH + 0.002 && Math.abs(state.vertVel) <= 0.05;
 
   // Wall collision & anti-wall-riding scrape accumulation
   const margin = pt.halfW - 0.44;
@@ -1443,7 +1527,7 @@ function stepPhysics(dt) {
       if (audio) audio.playImpact(padded ? 'pad' : 'graze');
       if (particles && !padded) {
         const sparkCnt = Math.round(10 * QUALITY_TIERS[effectivePreset].particleMult);
-        if (sparkCnt > 0) particles.burstSparks(pt.x + pt.rx * state.d, pt.y + 0.5, pt.z + pt.rz * state.d, sparkCnt);
+        if (sparkCnt > 0) particles.burstSparks(pt.x + pt.rx * state.d, pt.y + state.h + 0.5, pt.z + pt.rz * state.d, sparkCnt);
       }
     } else {
       state.latVel = -side * Math.max(2.0, latImp * 0.35);
@@ -1462,7 +1546,7 @@ function stepPhysics(dt) {
     state.speed = Math.max(1.5, state.speed - 12.0 * dt);
     state.damage = Math.max(state.damage, state.wallGrind * 0.48);
     state.shake = Math.max(state.shake, 0.08 + state.wallGrind * 0.12);
-  } else if (Math.abs(state.d) < margin - 0.28 || steerIn * state.wallSide < 0) {
+  } else if ((Math.abs(state.d) < margin - 0.28 && steerIn * state.wallSide <= 0) || steerIn * state.wallSide < 0) {
     state.wallGrind = Math.max(0, state.wallGrind - 0.60 * dt);
     if (state.wallGrind === 0) state.wallSide = 0;
   }
@@ -1537,6 +1621,7 @@ function renderFrame(alpha, dtForRig) {
   const rS = lerp(prevPose.s, state.s, alpha);
   const rD = lerp(prevPose.d, state.d, alpha);
   const rH = lerp(prevPose.h, state.h, alpha);
+  const rGroundH = lerp(prevPose.groundH, state.groundH, alpha);
   const rBank = lerp(prevPose.bank, state.bank, alpha);
   const rSteer = lerp(prevPose.steer, state.steer, alpha);
   const rFork = lerp(prevPose.forkComp, state.forkComp, alpha);
@@ -1555,7 +1640,8 @@ function renderFrame(alpha, dtForRig) {
   const sx = (Math.random() - 0.5) * state.shake * 0.22;
   const sy = (Math.random() - 0.5) * state.shake * 0.20;
   const effectivePedal = (settings.autoPedal || keys.up) && !keys.down;
-  const pedalBob = (effectivePedal && state.mode === 'racing' && !state.paused && rH < 0.06)
+  const rGrounded = (rH - rGroundH) < 0.06;
+  const pedalBob = (effectivePedal && state.mode === 'racing' && !state.paused && rGrounded)
     ? Math.sin(state.pedalPhase) * 0.025
     : 0;
 
@@ -1581,6 +1667,8 @@ function renderFrame(alpha, dtForRig) {
   interpState.mode = state.mode;
   interpState.s = rS;
   interpState.h = rH;
+  interpState.groundH = rGroundH;
+  interpState.grounded = rGrounded;
   interpState.steer = rSteer;
   interpState.forkComp = rFork;
   interpState.landingPitch = rPitch;
@@ -1794,6 +1882,8 @@ if (import.meta.env.DEV) {
       s: state.s,
       d: state.d,
       h: state.h,
+      groundH: state.groundH,
+      grounded: state.grounded,
       speed: state.speed,
       latVel: state.latVel,
       vertVel: state.vertVel,
@@ -1846,6 +1936,8 @@ if (import.meta.env.DEV) {
       state.s = clamp(Number(sMeters) || 0, START_S, FINISH_S - 1);
       state.d = Number(dMeters) || 0;
       state.h = 0;
+      state.groundH = 0;
+      state.grounded = true;
       state.speed = Number(speed) || 15.5;
       state.latVel = 0;
       state.vertVel = 0;
@@ -1893,18 +1985,33 @@ if (import.meta.env.DEV) {
       for (let i = 0; i < count; i++) advanceSimulation(frameDt, doRender);
     },
     setKeys: (partial) => {
-      Object.assign(keys, partial);
+      Object.assign(kbKeys, partial);
+      syncKeysFromSources();
     },
     triggerJump: () => requestJump(),
     setSettings: (partial) => {
       Object.assign(settings, partial);
       if (partial.difficulty && DIFF_ORDER.includes(partial.difficulty)) {
+        if (state.boostTimer <= 0) state.boostMaxSpeed = getDiff().maxSpeed;
         loadPB();
         renderPB();
         renderLeaderboard(null);
       }
-      if (partial.preset) applyPresetSetting(partial.preset);
-      else if (partial.shadows !== undefined && world && renderer) world.setShadowQuality(getEffectiveShadows(), renderer);
+      if (partial.preset) {
+        applyPresetSetting(partial.preset);
+        if (partial.shadows !== undefined) settings.shadows = partial.shadows;
+        if (partial.motionBlur !== undefined) settings.motionBlur = partial.motionBlur;
+        if (partial.shadows !== undefined && world && renderer) {
+          world.setShadowQuality(getEffectiveShadows(), renderer);
+        }
+        saveSettings();
+      } else if (partial.shadows !== undefined && world && renderer) {
+        world.setShadowQuality(getEffectiveShadows(), renderer);
+      }
+      if (partial.dynamicRes === false && booted) {
+        resScale = QUALITY_TIERS[effectivePreset].baseScale;
+        applyResolution(true);
+      }
       if (partial.theme) applyTheme(partial.theme);
       syncSettingsUI();
     },

@@ -150,7 +150,9 @@ export function createAudioEngine() {
     const now = ctx.currentTime;
     const racing = state.mode === 'racing';
     const spdNorm = Math.max(0, Math.min(1, state.speed / 24));
-    const grounded = state.h < 0.08;
+    const grounded = state.grounded !== undefined
+      ? Boolean(state.grounded)
+      : (state.h - (state.groundH || 0)) < 0.08;
 
     if (!sfxEnabled || !racing) {
       silenceContinuous();
